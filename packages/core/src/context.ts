@@ -95,7 +95,6 @@ export interface CoreContext {
   assertRenderableHermes: AgentRuntime["assertRenderableHermes"];
   ensureConfig: AgentRuntime["ensureConfig"];
   assertCanApply: AgentRuntime["assertCanApply"];
-  assertReleaseCanApply: AgentRuntime["assertReleaseCanApply"];
 
   /* SSM and bucket prefixes (§8) */
   fleetId: AgentRuntime["fleetId"];

@@ -17,6 +17,7 @@ import {
 import type { AgentConfig } from "@hermetic/core/schema";
 import { spliceManagedBlock, writeManagedEnv } from "../src/apply/secrets.ts";
 import { MANIFEST_PATH } from "../src/manifest.ts";
+import { APPLY_LOCK_PATH, takeInstallLock } from "../src/install-lock.ts";
 import { listBotHomes, makeSecretsSyncer, resolveAndSync, syncSecrets } from "../src/secrets-sync.ts";
 import { FakeHost } from "./fake-host.ts";
 import { makeManifest } from "./fixtures.ts";
@@ -256,6 +257,31 @@ describe("the daemon's syncer", () => {
     await r.host.remove(MANIFEST_PATH);
     await r.syncer.tick();
     expect(r.calls).toEqual({ version: 0, value: 0 });
+  });
+
+  test("a concurrent sync cannot undo a rollout before its manifest is committed", async () => {
+    const { host, syncer } = syncerRig();
+    const old = makeManifest({ provider: "bedrock" });
+    host.seed(MANIFEST_PATH, JSON.stringify(old));
+    await syncer.tick();
+    const next = makeManifest({ provider: "bedrock" });
+    next.files.push({
+      path: "/etc/hermes/instance-profile",
+      mode: "0644",
+      content: "[profile hermetic-instance]\nregion = us-east-1\n",
+    });
+    const lock = await takeInstallLock(host, "apply", { path: APPLY_LOCK_PATH });
+    expect(lock).not.toBeNull();
+    await syncSecrets({ host, manifest: next });
+    const newBot = `${bot("scout")}/.env`;
+    host.seed(newBot, "", "0600");
+    await expect(syncer.sync()).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(host.files.get(HERMES_USER_ENV)?.content).toContain("AWS_PROFILE=hermetic-instance");
+    host.seed(MANIFEST_PATH, JSON.stringify(next));
+    await lock!.release();
+    // The refused sync owes a retry even though both versions are keyless.
+    await syncer.tick();
+    expect(host.files.get(newBot)?.content).toContain("AWS_PROFILE=hermetic-instance");
   });
 
   test("a bot directory that appears is keyed at the next poll", async () => {

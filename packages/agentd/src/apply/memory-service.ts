@@ -528,7 +528,8 @@ async function ensurePlugin(
     0.38,
   );
   if (checkedOut) result?.installed.push(`plugin:${provider}@${plugin.sha}`);
-  if (provider === "hindsight" && (await enableHindsightRecallTypes(host, dry, result))) return true;
+  if (provider === "hindsight" && (await enableHindsightRecallTypes(host, emit, dry, result)))
+    return true;
   return checkedOut;
 }
 
@@ -542,20 +543,38 @@ async function ensurePlugin(
  */
 async function enableHindsightRecallTypes(
   host: Host,
+  emit: Emit,
   dry: boolean,
   result: ApplyResult | undefined,
 ): Promise<boolean> {
   const path = `${hermesPluginDir("hindsight")}/__init__.py`;
   const file = await host.lstat(path);
-  if (!file?.isFile || file.size !== 77780) return false;
-  const source = await new Response(host.readStreamAs(HERMES_USER, path)).text();
-  if (sha256(source) !== "c6d756e0c46c3e21818fb8d10d8f0a22f0c746344996e6edb29ddaf08643f89c")
+  if (!file?.isFile) return false;
+  // __init__.py at the pinned 176f8c2 checkout and after the one-line change.
+  const upstream = "c6d756e0c46c3e21818fb8d10d8f0a22f0c746344996e6edb29ddaf08643f89c";
+  const adapted = "d64df60b94c8f15826f881df03bea1b76f9c4cc4a979c139dec17bbb34d924f1";
+  const source =
+    file.size <= 80 * 1024 ? await new Response(host.readStreamAs(HERMES_USER, path)).text() : "";
+  const hash = sha256(source);
+  if (hash === adapted) return false;
+  if (hash !== upstream) {
+    emit(
+      opEvent(
+        "packages",
+        0.38,
+        "Leaving a modified Hindsight plugin intact. Check recall_types in its configuration to include unconsolidated facts.",
+        host.now(),
+        "warn",
+      ),
+    );
     return false;
+  }
   const updated = source.replace(
     '        "mode": get_secret("HINDSIGHT_MODE", "") or "cloud",',
     '        "recall_types": os.environ.get("HERMETIC_HINDSIGHT_RECALL_TYPES"),\n$&',
   );
-  if (updated === source) throw new AgentdError("INTERNAL", "missing Hindsight environment fallback");
+  if (sha256(updated) !== adapted)
+    throw new AgentdError("INTERNAL", "unexpected Hindsight environment fallback");
   if (!dry) await writeAsAccount(host, path, updated, "0644");
   result?.changed.push(path);
   return true;

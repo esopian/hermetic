@@ -260,8 +260,11 @@ If you maintain your own Hindsight `config.json`, set `"recall_types":
 
 On Bedrock, test the default bot **and** a named bot, then mention the named bot
 in a room. Each bot selects the instance role explicitly. No AWS keys are needed.
-For an existing 0.23.1 or 1.0.6 agent, publish the artifacts and apply a rollout
-to pick up the profile and memory settings even if the Hermes version stays put.
+Hermes services and their child processes use the managed AWS configuration
+instead of `~/.aws/config` and `~/.aws/credentials`. Check any tools that rely
+on custom local profiles. For a running agent on 0.21.5 or later, publish the
+artifacts and use `hermetic plan rollout --agent <name>` followed by
+`hermetic apply` to pick up these settings without changing the Hermes pin.
 
 The provider check loads the plugin as `hermes` in the default home. It does not
 exercise a remote service or clone plugins into named bots. Preserve custom

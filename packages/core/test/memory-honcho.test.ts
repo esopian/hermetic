@@ -46,7 +46,6 @@ import {
   assertMemoryEmbeddingsKept,
   assertMemoryLlm,
   assertMemorySized,
-  memoryCapabilities,
 } from "../src/agents/lifecycle/memory-binding.ts";
 import { drain, freshFleet } from "./helpers.ts";
 
@@ -456,13 +455,10 @@ describe("rendering an agent with honcho", () => {
   });
 
   test("the capability is derived from the document, and only for honcho", () => {
-    expect(memoryCapabilities("honcho")).toEqual([
-      MEMORY_PROVIDER_CAPABILITY,
-      MEMORY_SERVICE_CAPABILITY,
-      MEMORY_HONCHO_CAPABILITY,
-    ]);
     for (const id of ["holographic", "hindsight", "openviking"] as const) {
-      expect(memoryCapabilities(id)).not.toContain(MEMORY_HONCHO_CAPABILITY);
+      expect(requiredCapabilities({ units: [], files: [], memory: { provider: id } })).not.toContain(
+        MEMORY_HONCHO_CAPABILITY,
+      );
     }
     expect(requiredCapabilities(render().manifest)).toContain(MEMORY_HONCHO_CAPABILITY);
     expect(

@@ -187,10 +187,12 @@ describe("hindsight", () => {
     await apply(manifest, { host, providerKey: PROVIDER_KEY });
     const path = `${PLUGIN_DIR}/__init__.py`;
     const config = `${HERMES_HOME}/hindsight/config.json`;
-    const edited = '        "mode": get_secret("HINDSIGHT_MODE", "") or "cloud",'.padEnd(77780, " ");
+    const edited = '        "mode": get_secret("HINDSIGHT_MODE", "") or "cloud",';
     host.seed(path, edited);
     host.seed(config, '{"bank_id":"custom","recall_types":["observation"]}');
-    const again = await apply(manifest, { host, providerKey: PROVIDER_KEY });
+    const { emit, events } = collector();
+    const again = await apply(manifest, { host, emit, providerKey: PROVIDER_KEY });
+    expect(events.some((e) => e.level === "warn" && e.message.includes("recall_types"))).toBe(true);
     expect(again.changed).not.toContain(path);
     expect(host.files.get(path)?.content).toBe(edited);
     expect(host.files.get(config)?.content).toBe('{"bank_id":"custom","recall_types":["observation"]}');

@@ -1077,16 +1077,16 @@ describe("the Hermes units follow the row's pin", () => {
       region: "us-west-2",
     });
 
-  // Snapshotted before the 0.23 render changes landed: an old-pin box must not see a byte move.
-  test("a 0.21 row renders its units byte-for-byte as before", () => {
+  test("a held 0.21.5 row runs the legacy units with the Bedrock profile", () => {
     const out = at("0.21.5");
     for (const path of UNITS) expect(fileAt(out, path)).toMatchSnapshot(path);
   });
 
   test("multiplexed Bedrock bots select the instance role without a shared credential file", () => {
     const path = "/etc/hermes/instance-profile";
-    for (const version of ["0.23.1", "1.0.6"]) {
+    for (const version of ["0.21.5", "0.22.0", "0.23.1", "1.0.6"]) {
       const out = at(version);
+      expect(out.manifest.requires).toContain("bedrock-profile");
       expect(fileAt(out, path)).toBe("[profile hermetic-instance]\nregion = us-west-2\n");
       for (const unit of UNITS.slice(0, 2)) {
         expect(fileAt(out, unit)).toContain(`Environment=AWS_CONFIG_FILE=${path}\n`);
@@ -1094,7 +1094,8 @@ describe("the Hermes units follow the row's pin", () => {
         expect(fileAt(out, unit)).not.toContain("AWS_PROFILE=");
       }
     }
-    for (const out of [at("0.21.5"), at("1.0.6", "nous")]) {
+    for (const out of [at("0.21.1"), at("1.0.6", "nous")]) {
+      expect(out.manifest.requires).not.toContain("bedrock-profile");
       expect(pathsOf(out)).not.toContain(path);
       expect(out.manifest.files.some((f) => f.content.includes("AWS_CONFIG_FILE="))).toBe(false);
     }

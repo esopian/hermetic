@@ -25404,7 +25404,7 @@ WantedBy=multi-user.target
 }
 `;
 
-exports[`the Hermes units follow the row's pin a 0.21 row renders its units byte-for-byte as before: /etc/systemd/system/hermes-dashboard.service 1`] = `
+exports[`the Hermes units follow the row's pin a held 0.21.5 row runs the legacy units with the Bedrock profile: /etc/systemd/system/hermes-dashboard.service 1`] = `
 "# Rendered by hermetic. Final file, no templating.
 [Unit]
 Description=Hermes agent (pinned 0.21.5)
@@ -25433,6 +25433,8 @@ Environment=NPM_CONFIG_PREFIX=/data/hermes/.local
 LimitNOFILE=4096
 Environment=DISPLAY=:99
 Environment=AGENT_BROWSER_EXECUTABLE_PATH=/opt/hermetic/chrome/153.0.8010.12/chrome-linux-arm64/chrome
+Environment=AWS_CONFIG_FILE=/etc/hermes/instance-profile
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
 Environment=AWS_REGION=us-west-2
 Environment=AWS_DEFAULT_REGION=us-west-2
 
@@ -25441,7 +25443,7 @@ WantedBy=multi-user.target
 "
 `;
 
-exports[`the Hermes units follow the row's pin a 0.21 row renders its units byte-for-byte as before: /etc/systemd/system/hermes-gateway.service.d/hermetic.conf 1`] = `
+exports[`the Hermes units follow the row's pin a held 0.21.5 row runs the legacy units with the Bedrock profile: /etc/systemd/system/hermes-gateway.service.d/hermetic.conf 1`] = `
 "# Rendered by hermetic. Final file, no templating.
 #
 # The unit itself is upstream's (\`hermes gateway install --system\`).
@@ -25460,6 +25462,8 @@ Environment=NPM_CONFIG_PREFIX=/data/hermes/.local
 LimitNOFILE=4096
 Environment=DISPLAY=:99
 Environment=AGENT_BROWSER_EXECUTABLE_PATH=/opt/hermetic/chrome/153.0.8010.12/chrome-linux-arm64/chrome
+Environment=AWS_CONFIG_FILE=/etc/hermes/instance-profile
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
 Environment=AWS_REGION=us-west-2
 Environment=AWS_DEFAULT_REGION=us-west-2
 "

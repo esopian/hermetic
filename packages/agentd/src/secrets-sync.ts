@@ -26,6 +26,7 @@ import { AgentdError } from "./errors.ts";
 import { paramPath } from "./fleet.ts";
 import type { Host } from "./host.ts";
 import { must } from "./host.ts";
+import { APPLY_LOCK_PATH, takeInstallLock } from "./install-lock.ts";
 import { MANIFEST_PATH, parseManifestJson } from "./manifest.ts";
 import {
   SECRETS_ENV_DIR,
@@ -233,12 +234,22 @@ export function makeSecretsSyncer(deps: SecretsSyncerDeps): SecretsSyncer {
     const run = async (): Promise<ResolvedSync> => {
       // A failed sync leaves the next heartbeat tick owing one.
       lastVersion = undefined;
-      const result = await resolveAndSync({ host, aws, paramPrefix, restartMemory: true });
-      lastVersion = result.slotVersion;
-      if (result.changed.length > 0 || result.refused.length > 0 || result.memoryChanged) {
-        log(describeSync(result));
+      // Converge writes the new .env before it commits the manifest. The
+      // per-file lock alone would let a sync restore the old binding in that
+      // gap. Only the daemon takes this lock: apply and the boot oneshot
+      // already run inside the install sequence.
+      const lock = await takeInstallLock(host, "apply", { path: APPLY_LOCK_PATH });
+      if (!lock) throw new AgentdError("CONFLICT", "Cannot sync secrets during an apply or update");
+      try {
+        const result = await resolveAndSync({ host, aws, paramPrefix, restartMemory: true });
+        lastVersion = result.slotVersion;
+        if (result.changed.length > 0 || result.refused.length > 0 || result.memoryChanged) {
+          log(describeSync(result));
+        }
+        return result;
+      } finally {
+        await lock.release();
       }
-      return result;
     };
     const next = queue.then(run, run);
     queue = next.catch(() => undefined);

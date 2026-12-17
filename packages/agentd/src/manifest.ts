@@ -36,6 +36,8 @@ export const HERMETICD_CAPABILITIES: ReadonlySet<AgentCapability> = new Set<Agen
   "memory-prism",
   "hermes-0.22-install",
   "hermes-private-launch",
+  "bedrock-profile",
+  "hindsight-recall",
 ]);
 
 export const MANIFEST_PATH = "/etc/hermetic/manifest.json";

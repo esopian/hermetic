@@ -620,6 +620,26 @@ describe("seam: the agent config core renders is the one hermeticd applies", () 
     expect([...(rendered.manifest.requires ?? [])].sort()).toEqual([...asked].sort());
   });
 
+  test("the Bedrock selector references a root-owned, credential-free AWS config", () => {
+    const { manifest } = renderAgentConfig({
+      name: "atlas",
+      size: "small",
+      provider: "bedrock",
+      secrets_mode: "none",
+      hermes_version: "0.23.1",
+      hermes_ref: "v0.23.1",
+      chrome_ref: CHROME_REF,
+      region: "us-east-1",
+      tailnet: "tail0.ts.net",
+    } as RenderInput);
+    const read = parseManifest(overTheWire(manifest));
+    expect(read.requires).toContain("bedrock-profile");
+    const config = read.files.find((f) => f.path === "/etc/hermes/instance-profile")!;
+    expect(ownershipOf(config)).toEqual({ owner: "root", group: "root" });
+    expect(config.mode).toBe("0644");
+    expect(config.content).toBe("[profile hermetic-instance]\nregion = us-east-1\n");
+  });
+
   /**
    * B10: a row pinned to Hermes 0.22 or later asks for the install path that
    * stops, backs up and swaps safely, and this checkout's hermeticd claims it;
@@ -1027,12 +1047,15 @@ describe("seam: the memory provider core names is the one hermeticd configures",
 
   test("hindsight is configured by environment on the Hermes units, with no config file", () => {
     const read = parseManifest(overTheWire(render({ provider: "hindsight" }).manifest));
+    expect(read.requires).toContain("hindsight-recall");
+    expect(none.manifest.requires).not.toContain("hindsight-recall");
     const port = String(MEMORY_SERVICES.hindsight.port);
     for (const content of hermesUnits(read)) {
       for (const line of [
         "Environment=HINDSIGHT_MODE=local_external",
         `Environment=HINDSIGHT_API_URL=http://127.0.0.1:${port}`,
         "Environment=HINDSIGHT_BANK_ID=hermes",
+        "Environment=HERMETIC_HINDSIGHT_RECALL_TYPES=observation,world,experience",
         "Environment=HINDSIGHT_BUDGET=mid",
         "Environment=HINDSIGHT_TIMEOUT=120",
       ]) {

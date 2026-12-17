@@ -36,7 +36,7 @@ function atLeast022(input: RenderInput): boolean {
 /** The multiplexing Bedrock adapter needs an explicit identity for every bot. */
 export function needsBedrockProfile(input: RenderInput): boolean {
   return (
-    PROVIDERS[input.provider].auth === "role" && compareVersions(input.hermes_version, "0.23.0") >= 0
+    PROVIDERS[input.provider].auth === "role" && compareVersions(input.hermes_version, "0.21.5") >= 0
   );
 }
 

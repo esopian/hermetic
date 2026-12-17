@@ -437,13 +437,6 @@ function confFile(path: string, content: string, restart_units: string[]): Rende
   return { path, mode: "0640", owner: "root", group: "hermes", content, restart_units };
 }
 
-// On Bedrock, GLM's implicit response budget can truncate the structured
-// output before the final JSON, even for a short fact. Other models can
-// reject a larger limit, so keep their provider defaults.
-function bedrockGlm(input: MemoryRenderInput): boolean {
-  return input.provider === "bedrock" && input.model === "zai.glm-4.7-flash";
-}
-
 function renderHindsight(input: MemoryRenderInput, region: string[]): RenderedServer {
   const spec = MEMORY_SERVICES.hindsight;
   const dir = memoryServiceDir("hindsight");
@@ -455,9 +448,6 @@ function renderHindsight(input: MemoryRenderInput, region: string[]): RenderedSe
       // Embedded Postgres, under `$HOME/.pg0` — on the data volume.
       "Environment=HINDSIGHT_API_DATABASE_URL=pg0",
       ...Object.entries(mapped.settings.env).map(([k, v]) => `Environment=${k}=${v}`),
-      ...(bedrockGlm(input)
-        ? ["Environment=HINDSIGHT_API_CONSOLIDATION_MAX_COMPLETION_TOKENS=16384"]
-        : []),
       // The first start downloads the embedding and reranking models.
       "Environment=HINDSIGHT_API_MODEL_INIT_TIMEOUT=1800",
       "Environment=HF_HOME=" + dir + "/hf",
@@ -504,10 +494,7 @@ function renderOpenViking(input: MemoryRenderInput, region: string[]): RenderedS
     server: { host: "127.0.0.1", port: spec.port, auth_mode: null },
     storage: { workspace: openvikingDataDir(openvikingEmbedsRemotely(input.provider)) },
     embedding: openvikingEmbedding(input.provider, mapped.llm.key_env, dir),
-    // GLM handles the server's JSON extraction protocol more reliably than
-    // its default Python DSL. This changes no stored paths or embeddings.
-    ...(bedrockGlm(input) ? { memory: { extraction_output_format: "json" } } : {}),
-    vlm: { ...mapped.settings.vlm, ...(bedrockGlm(input) ? { max_tokens: 16384 } : {}) },
+    vlm: mapped.settings.vlm,
   };
   return {
     files: [
