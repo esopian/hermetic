@@ -250,6 +250,19 @@ and lazy installs off. Keep the managed plugin, SDK and service versions togethe
 | Prism | Embedded `prme` plugin and local service, not the catalog's unrelated `prism` | Search existing memory, then verify extraction |
 | `hermetic-files` | Daemon-bundled tools and output hooks | Request and share a file, then check the outbox |
 
+**Check the result, not just the tool receipt.** With OpenViking, ask Hermes to
+remember an exact preference, then ask for it in a new conversation. The built-in
+`memory` tool saves it and the plugin mirrors the change. `viking_remember` submits
+a conversation for extraction; OpenViking may merge or skip it. With Hindsight,
+`hindsight_recall` now includes saved facts even before they become summaries.
+If you maintain your own Hindsight `config.json`, set `"recall_types":
+["observation", "world", "experience"]` there to get the same behavior.
+
+On Bedrock, test the default bot **and** a named bot, then mention the named bot
+in a room. Each bot selects the instance role explicitly. No AWS keys are needed.
+For an existing 0.23.1 or 1.0.6 agent, publish the artifacts and apply a rollout
+to pick up the profile and memory settings even if the Hermes version stays put.
+
 The provider check loads the plugin as `hermes` in the default home. It does not
 exercise a remote service or clone plugins into named bots. Preserve custom
 plugin sources, dependency pins and data outside the home separately. A managed

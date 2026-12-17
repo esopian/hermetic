@@ -358,6 +358,7 @@ const HINDSIGHT_PLUGIN_ENV = [
   "Environment=HINDSIGHT_MODE=local_external",
   "Environment=HINDSIGHT_API_URL=http://127.0.0.1:8888",
   "Environment=HINDSIGHT_BANK_ID=hermes",
+  "Environment=HERMETIC_HINDSIGHT_RECALL_TYPES=observation,world,experience",
   "Environment=HINDSIGHT_BUDGET=mid",
   "Environment=HINDSIGHT_TIMEOUT=120",
 ];
@@ -511,6 +512,14 @@ describe("renderMemory", () => {
       for (const v of ["AWS_REGION_NAME", "AWS_REGION", "AWS_DEFAULT_REGION"])
         expect(unit).toInclude(`Environment=${v}=eu-west-1\n`);
       expect(r.manifestMemory?.llm?.key_env).toEqual([]);
+      if (provider === "hindsight") {
+        expect(unit).toContain("Environment=HINDSIGHT_API_CONSOLIDATION_MAX_COMPLETION_TOKENS=16384\n");
+      } else {
+        const conf = JSON.parse(r.files.find((f) => f.path === openvikingConfPath)!.content);
+        expect(conf.memory.extraction_output_format).toBe("json");
+        expect(conf.vlm.max_tokens).toBe(16384);
+        expect(conf.storage.workspace).toBe(`${memoryServiceDir("openviking")}/data`);
+      }
     }
   });
 });
@@ -583,6 +592,8 @@ describe("rendering an agent with each memory provider", () => {
       "  auto_update_check_hours: 0\n  hermes-memory-store:\n    mirror_memory_writes: true\n",
     );
     expect(at({ provider: "holographic" }, "0.22.0")).toInclude("mirror_memory_writes: true");
+    expect(at({ provider: "openviking" }, "1.0.6")).toInclude("built-in memory tool");
+    expect(at({ provider: "openviking" }, "0.21.5")).not.toInclude("viking_remember");
     expect(file(holo, HERMES_MANAGED_CONFIG)).not.toInclude("hermes-memory-store");
     expect(at({ provider: "holographic" }, "0.21.5")).not.toInclude("hermes-memory-store");
     for (const memory of [

@@ -125,6 +125,9 @@ export const MANAGED_ENV_END = "# <<< hermetic managed <<<";
  * is the one that failed a fresh box's bootstrap (`ensureHermesRevision`).
  */
 export const HERMES_MANAGED_DIR = "/etc/hermes";
+/** An explicit, credential-free Bedrock identity for multiplexed Hermes profiles. */
+export const BEDROCK_PROFILE = "hermetic-instance";
+export const BEDROCK_CONFIG = `${HERMES_MANAGED_DIR}/instance-profile`;
 /**
  * Hermes's managed scope: its keys override the same keys in
  * `HERMES_USER_CONFIG` and `hermes config set` refuses them.

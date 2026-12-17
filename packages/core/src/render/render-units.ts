@@ -21,7 +21,7 @@ import {
   isProviderKeySlot,
 } from "../schema/index.ts";
 import type { RenderInput } from "./render.ts";
-import { HERMES_DASHBOARD_TOKEN, HERMES_PRIVATE_LAUNCH } from "../shared/hermes.ts";
+import { BEDROCK_CONFIG, HERMES_DASHBOARD_TOKEN, HERMES_PRIVATE_LAUNCH } from "../shared/hermes.ts";
 import { memoryHermesLines } from "./render-memory.ts";
 
 /**
@@ -31,6 +31,13 @@ import { memoryHermesLines } from "./render-memory.ts";
  */
 function atLeast022(input: RenderInput): boolean {
   return compareVersions(input.hermes_version, "0.22.0") >= 0;
+}
+
+/** The multiplexing Bedrock adapter needs an explicit identity for every bot. */
+export function needsBedrockProfile(input: RenderInput): boolean {
+  return (
+    PROVIDERS[input.provider].auth === "role" && compareVersions(input.hermes_version, "0.23.0") >= 0
+  );
 }
 
 function unit(
@@ -192,6 +199,13 @@ function hermesRuntimeLines(input: RenderInput): HermesRuntime {
      * "healthy box, refuses the first message" failure the provider mapping
      * above exists to prevent, one layer down.
      */
+    if (needsBedrockProfile(input)) {
+      service.push(
+        "Environment=AWS_CONFIG_FILE=" + BEDROCK_CONFIG,
+        // A same-named entry in ~/.aws/credentials must not shadow the role.
+        "Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null",
+      );
+    }
     service.push(
       "Environment=AWS_REGION=" + input.region,
       "Environment=AWS_DEFAULT_REGION=" + input.region,

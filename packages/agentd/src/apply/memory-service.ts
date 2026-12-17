@@ -50,7 +50,7 @@ import { must } from "../host.ts";
 import { HERMES_USER } from "./accounts.ts";
 import { UV_ENV } from "./hermes.ts";
 import { ensureHoncho, linkTarget } from "./memory-honcho.ts";
-import { BUNDLED_MEMORY_PLUGINS, ensureBundledPlugin } from "./plugins.ts";
+import { BUNDLED_MEMORY_PLUGINS, ensureBundledPlugin, writeAsAccount } from "./plugins.ts";
 import {
   ACCOUNT_ENV,
   ACCOUNT_EXEC,
@@ -63,7 +63,7 @@ import {
   writeAsHermes,
 } from "./memory-shared.ts";
 import type { ApplyResult } from "./shared.ts";
-import { UNIT_DIR, retry } from "./shared.ts";
+import { UNIT_DIR, retry, sha256 } from "./shared.ts";
 
 export { MEMORY_PIN_MARKER, PLUGIN_REF_MARKER } from "./memory-shared.ts";
 
@@ -528,7 +528,37 @@ async function ensurePlugin(
     0.38,
   );
   if (checkedOut) result?.installed.push(`plugin:${provider}@${plugin.sha}`);
+  if (provider === "hindsight" && (await enableHindsightRecallTypes(host, dry, result))) return true;
   return checkedOut;
+}
+
+/**
+ * Hindsight 1.0.1 accepts recall_types only in config.json, which replaces
+ * the entire per-profile environment (including the bank and endpoint).
+ * Add just the missing fallback to the exact pinned source. This also
+ * covers an existing checkout with a matching .hermetic-ref. Never rewrite
+ * an operator edit or a different release. An older unit sets no variable
+ * and gets the upstream default; a profile's own JSON still wins outright.
+ */
+async function enableHindsightRecallTypes(
+  host: Host,
+  dry: boolean,
+  result: ApplyResult | undefined,
+): Promise<boolean> {
+  const path = `${hermesPluginDir("hindsight")}/__init__.py`;
+  const file = await host.lstat(path);
+  if (!file?.isFile || file.size !== 77780) return false;
+  const source = await new Response(host.readStreamAs(HERMES_USER, path)).text();
+  if (sha256(source) !== "c6d756e0c46c3e21818fb8d10d8f0a22f0c746344996e6edb29ddaf08643f89c")
+    return false;
+  const updated = source.replace(
+    '        "mode": get_secret("HINDSIGHT_MODE", "") or "cloud",',
+    '        "recall_types": os.environ.get("HERMETIC_HINDSIGHT_RECALL_TYPES"),\n$&',
+  );
+  if (updated === source) throw new AgentdError("INTERNAL", "missing Hindsight environment fallback");
+  if (!dry) await writeAsAccount(host, path, updated, "0644");
+  result?.changed.push(path);
+  return true;
 }
 
 /**

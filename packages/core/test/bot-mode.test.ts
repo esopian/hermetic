@@ -1220,6 +1220,22 @@ describe("hosted room tail reads and repeated sends", () => {
     expect((await g.rooms.history({ ...ROOM, since_seq: 40 })).latest_seq).toBe(40);
   });
 
+  test("each new post starts a discussion and retries keep the same thread", async () => {
+    const payloads: unknown[] = [];
+    const g = roomGateway((_method, params) => {
+      payloads.push(params.payload);
+      return { accepted: true, event: { event_id: params.event_id, seq: 1 } };
+    });
+    for (const event_id of ["post-1", "post-1", "post-2"]) {
+      await g.rooms.send({ ...ROOM, text: "hello", event_id });
+    }
+    expect(payloads).toEqual([
+      { text: "hello", thread_id: "post-1" },
+      { text: "hello", thread_id: "post-1" },
+      { text: "hello", thread_id: "post-2" },
+    ]);
+  });
+
   test("a send says whether the gateway recognised the id or appended a new event", async () => {
     const g = roomGateway((method, params) => {
       if (method !== "groups.send") throw new HermeticError("CHAT_PROTOCOL", `not asked for ${method}`);

@@ -69,7 +69,7 @@ describe("writeManagedEnv", () => {
     expect(host.files.get(HERMES_USER_ENV)?.content).toBe(`${before}${fenced(KEY)}${after}`);
   });
 
-  test("Bedrock's empty line list leaves an empty fence", () => {
+  test("an empty line list leaves an empty fence", () => {
     expect(spliceManagedBlock(fenced(KEY), [])).toBe(fenced());
     expect(spliceManagedBlock("", [])).toBe(fenced());
   });
@@ -153,6 +153,40 @@ describe("syncSecrets", () => {
 });
 
 describe("resolveAndSync", () => {
+  test("Bedrock scopes the role to existing and new bots, then drops it on a provider switch", async () => {
+    const host = box();
+    const { aws, calls } = slots({ version: 1, value: "FIXTURE-key" });
+    const deps = { host, aws, paramPrefix: "/hermes/x" };
+    const old = makeManifest({ provider: "bedrock" });
+    const path = "/etc/hermes/instance-profile";
+    const existing = `${bot("alpha")}/.env`;
+    const fresh = `${bot("beta")}/.env`;
+    host.seed(existing, "TZ=UTC\n", "0600");
+    await resolveAndSync({ ...deps, manifest: old });
+    expect(host.files.get(existing)?.content).toBe(`${fenced()}TZ=UTC\n`);
+    const manifest = {
+      ...old,
+      files: [
+        ...old.files,
+        { path, mode: "0644", content: "[profile hermetic-instance]\nregion = us-east-1\n" },
+      ],
+    };
+    await resolveAndSync({ ...deps, manifest });
+    host.seed(fresh, "# new\n", "0600");
+    const repeat = await resolveAndSync({ ...deps, manifest });
+    expect(repeat.changed).toEqual([fresh]);
+    const profile = fenced("AWS_PROFILE=hermetic-instance", `AWS_CONFIG_FILE=${path}`);
+    expect(host.files.get(HERMES_USER_ENV)?.content).toBe(profile);
+    expect(host.files.get(existing)?.content).toBe(`${profile}TZ=UTC\n`);
+    expect(host.files.get(fresh)?.content).toBe(`${profile}# new\n`);
+    expect(calls).toEqual({ value: 0, version: 0 });
+    await resolveAndSync({ ...deps, manifest: makeManifest({ provider: "nous" }) });
+    for (const file of [HERMES_USER_ENV, existing, fresh]) {
+      expect(host.files.get(file)?.content).not.toContain("AWS_");
+      expect(host.files.get(file)?.content).toContain(KEY);
+    }
+  });
+
   const hindsight = (): AgentConfig => ({
     ...makeManifest({
       provider: "nous",

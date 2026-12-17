@@ -39,7 +39,7 @@ import {
   browserUnits,
 } from "./render-browser.ts";
 import { HermeticError } from "../errors.ts";
-import { HERMES_PRIVATE_LAUNCH } from "../shared/hermes.ts";
+import { BEDROCK_CONFIG, BEDROCK_PROFILE, HERMES_PRIVATE_LAUNCH } from "../shared/hermes.ts";
 import { archivePath, tarGz, type TarEntry } from "../release/tar.ts";
 import {
   AGENT_PROFILE_PATH,
@@ -65,6 +65,7 @@ import {
   gatewayDropIn,
   hermesUnit,
   hermeticdUnit,
+  needsBedrockProfile,
   providerKeyRef,
   secretsUnit,
 } from "./render-units.ts";
@@ -448,6 +449,18 @@ export function renderAgentConfig(input: RenderInput): RenderedAgentConfig {
    */
   files.push(...browserFiles(browsers, input.chrome_ref));
   units.unshift(...browserUnits(browsers));
+
+  if (needsBedrockProfile(input)) {
+    // Hermes refuses ambient credentials in a multiplexed process. The
+    // profile names the region only: botocore still obtains and rotates
+    // credentials from the instance role. Each bot selects it in its .env.
+    files.push({
+      path: BEDROCK_CONFIG,
+      mode: "0644",
+      content: `[profile ${BEDROCK_PROFILE}]\nregion = ${input.region}\n`,
+      restart_units: [HERMES_DASHBOARD_UNIT, HERMES_GATEWAY_UNIT],
+    });
+  }
 
   /**
    * A service memory provider's server and its configuration, ahead of the

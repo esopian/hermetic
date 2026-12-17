@@ -25493,6 +25493,8 @@ Environment=HERMES_DISABLE_LAZY_INSTALLS=1
 Environment=NPM_CONFIG_PREFIX=/data/hermes/.local
 LimitNOFILE=4096
 Environment=DISPLAY=:99
+Environment=AWS_CONFIG_FILE=/etc/hermes/instance-profile
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
 Environment=AWS_REGION=us-west-2
 Environment=AWS_DEFAULT_REGION=us-west-2
 
@@ -25518,6 +25520,8 @@ Environment=HERMES_DISABLE_LAZY_INSTALLS=1
 Environment=NPM_CONFIG_PREFIX=/data/hermes/.local
 LimitNOFILE=4096
 Environment=DISPLAY=:99
+Environment=AWS_CONFIG_FILE=/etc/hermes/instance-profile
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
 Environment=AWS_REGION=us-west-2
 Environment=AWS_DEFAULT_REGION=us-west-2
 "

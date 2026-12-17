@@ -12,6 +12,8 @@
  */
 import type { AgentConfig } from "@hermetic/core/schema";
 import {
+  BEDROCK_CONFIG,
+  BEDROCK_PROFILE,
   HERMES_PROFILES_DIR,
   HERMES_USER_ENV,
   MEMORY_SERVICE_UNIT,
@@ -63,6 +65,8 @@ export async function listBotHomes(host: Host): Promise<string[]> {
 
 export interface SyncSecretsInput {
   readonly host: Host;
+  /** Older manifests have no instance profile to select. */
+  readonly manifest?: Pick<AgentConfig, "provider" | "files">;
   /** The provider API key and the variable it becomes; absent on a role-authenticated vendor. */
   readonly providerKey?: { env: string; value: string };
   /** The Bitwarden machine-account token and the project it may read. */
@@ -97,6 +101,15 @@ export async function syncSecrets(input: SyncSecretsInput): Promise<SyncSecretsR
     ...(input.providerKey ? { providerKey: input.providerKey } : {}),
     ...(input.bitwarden ? { bitwarden: input.bitwarden } : {}),
   });
+  // The Bedrock adapter reads AWS_PROFILE from the routed home's secret
+  // scope, not the launching process. Use the same fence as a provider key:
+  // later overrides win, and moving to a keyed provider removes the binding.
+  if (
+    input.manifest?.provider === "bedrock" &&
+    input.manifest.files.some((f) => f.path === BEDROCK_CONFIG)
+  ) {
+    lines.unshift(`AWS_PROFILE=${BEDROCK_PROFILE}`, `AWS_CONFIG_FILE=${BEDROCK_CONFIG}`);
+  }
   if (!dryRun) {
     // `mkdir` leaves an existing directory's mode alone, so chmod as well: a
     // box booted before 0711 has a 0700 one (`SECRETS_ENV_DIR_MODE`).
@@ -173,6 +186,7 @@ export async function resolveAndSync(deps: ResolveAndSyncDeps): Promise<Resolved
   const memoryLlm = memoryLlmFor(manifest, key ?? undefined);
   const synced = await syncSecrets({
     host,
+    manifest,
     ...(token ? { bitwarden: { token, project: manifest.name } } : {}),
     ...(keyEnv !== null && key ? { providerKey: { env: keyEnv, value: key } } : {}),
   });

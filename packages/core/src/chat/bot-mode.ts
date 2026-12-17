@@ -734,7 +734,9 @@ export function createBotMode(
         answer = await rpc(
           p.instance,
           "groups.send",
-          { ...roomParams(p), event_id: p.event_id, payload: { text: p.text } },
+          // A top-level post starts a discussion. Like Hermes Desktop, reuse
+          // its retry key so a retry also has the exact same payload.
+          { ...roomParams(p), event_id: p.event_id, payload: { text: p.text, thread_id: p.event_id } },
           o,
         );
       } catch (error) {

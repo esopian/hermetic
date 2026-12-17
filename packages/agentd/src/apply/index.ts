@@ -494,6 +494,7 @@ async function applyOnce(
   const materialiseSecretsEnv = async (): Promise<string[]> => {
     const synced = await syncSecrets({
       host,
+      manifest,
       ...(manifest.secrets_mode === "bitwarden" && opts.bwsToken
         ? { bitwarden: { token: opts.bwsToken, project: opts.bwsProject ?? manifest.name } }
         : {}),

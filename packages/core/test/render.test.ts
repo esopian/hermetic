@@ -1064,11 +1064,11 @@ describe("the Hermes units follow the row's pin", () => {
     "/etc/systemd/system/hermes-dashboard.service",
     "/etc/systemd/system/hermes-gateway.service.d/hermetic.conf",
   ];
-  const at = (hermes_version: string) =>
+  const at = (hermes_version: string, provider: Provider = "bedrock") =>
     renderAgentConfig({
       name: "atlas",
       size: "medium",
-      provider: "bedrock",
+      provider,
       secrets_mode: "none",
       tailnet: "hermetic.ts.net",
       hermes_version,
@@ -1081,6 +1081,23 @@ describe("the Hermes units follow the row's pin", () => {
   test("a 0.21 row renders its units byte-for-byte as before", () => {
     const out = at("0.21.5");
     for (const path of UNITS) expect(fileAt(out, path)).toMatchSnapshot(path);
+  });
+
+  test("multiplexed Bedrock bots select the instance role without a shared credential file", () => {
+    const path = "/etc/hermes/instance-profile";
+    for (const version of ["0.23.1", "1.0.6"]) {
+      const out = at(version);
+      expect(fileAt(out, path)).toBe("[profile hermetic-instance]\nregion = us-west-2\n");
+      for (const unit of UNITS.slice(0, 2)) {
+        expect(fileAt(out, unit)).toContain(`Environment=AWS_CONFIG_FILE=${path}\n`);
+        expect(fileAt(out, unit)).toContain("Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null\n");
+        expect(fileAt(out, unit)).not.toContain("AWS_PROFILE=");
+      }
+    }
+    for (const out of [at("0.21.5"), at("1.0.6", "nous")]) {
+      expect(pathsOf(out)).not.toContain(path);
+      expect(out.manifest.files.some((f) => f.content.includes("AWS_CONFIG_FILE="))).toBe(false);
+    }
   });
 
   test("only private-launch rows require a ticket broker; the gateway never inherits its token", () => {
