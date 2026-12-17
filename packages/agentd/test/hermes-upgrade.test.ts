@@ -3264,6 +3264,23 @@ describe("adopting 1.0.6 from 0.23.1", () => {
     expect(held()).toBe(false);
   });
 
+  test("a failed re-pin cannot restart a checkout that never passed first-start checks", async () => {
+    host.when(/bin\/python -I -B - /, { code: 41 });
+    expect((await failure(NEXT)).code).toBe("HERMES_MISCONFIGURED");
+    // There is no earlier install or backup. A swap abort must not treat the
+    // first-start hold as an obligation to restart a previously running box.
+    for (const pin of [NEW, { hermes_ref: "v1.0.7", hermes_version: "1.0.7" }]) {
+      const error = await failure(pin);
+      expect(error.code).toBe("HERMES_MISCONFIGURED");
+      expect(error.message).toContain("recreate");
+      expect(held()).toBe(true);
+      expect(host.hermesCheckedOutRef).toBe(NEXT.hermes_ref);
+      await boot();
+      for (const unit of UNITS) expect(host.runningUnits.has(unit)).toBe(false);
+    }
+    expect((await failure(NEXT)).message).toContain("feishu");
+  });
+
   test("an unrelated config restart is not held hostage by a migration-only diagnostic", async () => {
     await apply(makeManifest(NEXT), { host });
     host.when(/bin\/python -I -B - /, { code: 41 });

@@ -232,8 +232,10 @@ alongside 1.0.6 while you work through it.
    moved aside in `/data/hermetic-backups/post-*`, not merged. The original
    verified copy is required even for a downgrade within 1.x. Service databases
    outside the home stay live; use the volume snapshot for a full point-in-time
-   recovery. A recreate has no prior install to restart: pin back without
-   `--now` and use `hermetic plan recreate <name>` followed by `hermetic apply`.
+   recovery. If first-start checks fail on a new or recreated agent, fix the
+   reported problem and retry the same pin. There is no prior install to
+   restart. To change versions, pin without `--now` and use
+   `hermetic plan recreate <name>` followed by `hermetic apply`.
    Keep backups and old bundles through the rollback window.
 
 **Memory and plugins.** The daemon serves both versions. Leave catalog auto-updates

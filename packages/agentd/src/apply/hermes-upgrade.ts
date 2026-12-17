@@ -114,6 +114,8 @@ function milestone(host: Host, emit: Emit, message: string, level?: "warn"): voi
  * a half-installed checkout; the next apply's units phase removes it.
  */
 export const HERMES_HOLD_PATH = `${STATE_DIR}/hermes-upgrade.hold`;
+// A first install has no previously running checkout to restart on a failed swap.
+const FIRST_START = "first-start";
 /** The drop-in that makes `unit` honour the hold. */
 export const holdDropIn = (unit: string): string => `${UNIT_DIR}/${unit}.d/hermetic-hold.conf`;
 const HOLD_CONF =
@@ -121,7 +123,11 @@ const HOLD_CONF =
   `[Unit]\nConditionPathExists=!${HERMES_HOLD_PATH}\n`;
 
 // While held, a manual `systemctl start` of a Hermes unit is a silent no-op (its condition fails).
-export async function holdHermes(host: Host, units: readonly string[]): Promise<void> {
+export async function holdHermes(
+  host: Host,
+  units: readonly string[],
+  reason: "swap" | "first-start" = "swap",
+): Promise<void> {
   let wrote = false;
   for (const unit of units) {
     if ((await host.readFile(holdDropIn(unit))) === HOLD_CONF) continue;
@@ -133,7 +139,8 @@ export async function holdHermes(host: Host, units: readonly string[]): Promise<
   await host.mkdir(STATE_DIR, "0755");
   // The first hold's time stays: no Hermes has run since, which a retry relies on.
   if ((await host.lstat(HERMES_HOLD_PATH)) === null) {
-    await host.writeFile(HERMES_HOLD_PATH, `${host.now().toISOString()}\n`, "0644");
+    const marker = reason === FIRST_START ? FIRST_START : host.now().toISOString();
+    await host.writeFile(HERMES_HOLD_PATH, `${marker}\n`, "0644");
   }
 }
 
@@ -443,8 +450,17 @@ export async function swapHermes(input: SwapInput): Promise<void> {
 
   // Before any unit stops: the marker may still name the ref the restored state replaced.
   await refuseStrandedRestore(host, ref);
-  // Set by an unfinished swap's first hold; no Hermes has run since.
+  // A swap can crash before it writes its gate. Only the explicit first-start
+  // marker tells us this checkout was never cleared to run, even on rollback.
   const heldSince = (await host.readFile(HERMES_HOLD_PATH))?.trim() || null;
+  if (heldSince === FIRST_START) {
+    throw new AgentdError(
+      "HERMES_MISCONFIGURED",
+      `Hermes ${fromRef} has not passed first-start checks. Retry ${fromRef} after fixing the ` +
+        `failure, or pin ${ref} without --now and recreate the agent. The units stay held.`,
+      { from_ref: fromRef, to_ref: ref, hold: HERMES_HOLD_PATH },
+    );
+  }
   const wasActive: string[] = [];
   for (const unit of units) if (!stopped(await unitState(host, unit))) wasActive.push(unit);
 

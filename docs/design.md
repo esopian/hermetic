@@ -710,6 +710,8 @@ for integrations newly extracted from core, and loads the selected managed
 memory plugin in the default home. This runs as `hermes` with a time limit.
 On first install the same systemd hold prevents a reboot or a retry with the
 checkout already in place from bypassing a failed check on a reattached home.
+The first-start hold is distinct from a swap timestamp: there is no working
+install to restart. A change of pin while it is held requires a recreate.
 Only fixed exit codes are reported. A failure during a held forward swap
 uses its normal rollback. The check tests loading, not service availability;
 the service readiness gate and a post-upgrade recall check remain necessary.

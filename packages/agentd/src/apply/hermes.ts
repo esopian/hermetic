@@ -586,7 +586,7 @@ export async function ensureHermes(
       // Keep the first start fenced across reboots and same-pin retries:
       // once we record this install, a retry sees an up-to-date checkout.
       if (marker === null && compareVersions(version, "1.0.0") >= 0) {
-        await holdHermes(host, [HERMES_DASHBOARD_UNIT, HERMES_GATEWAY_UNIT]);
+        await holdHermes(host, [HERMES_DASHBOARD_UNIT, HERMES_GATEWAY_UNIT], "first-start");
       }
       await recordInstall(host, ref, upstreamSha, installed);
     } else {
