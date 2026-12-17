@@ -345,6 +345,19 @@ export function hermesManagedConfig(input: RenderInput): string {
   // (`render-system.ts`); pinned off so enabling it cannot collide. Inert before 0.22.
   lines.push("webapp:", "  enabled: false");
 
+  // The 1.0 dashboard otherwise relays to a different session authority. Its
+  // protocol does not support our session source, seeded branches or replay.
+  if (compareVersions(input.hermes_version, "1.0.0") >= 0) {
+    lines.push(
+      "dashboard:",
+      "  sessions: legacy",
+      // The catalog now installs default plugins at startup. Keep the same
+      // dependency policy for interactive CLI starts as for the units.
+      "security:",
+      "  allow_lazy_installs: false",
+    );
+  }
+
   /**
    * Outbound media (`gateway/media_policy.py`). `strict` narrows which files a
    * `MEDIA:` tag or `send_message` may deliver to a messaging platform to the

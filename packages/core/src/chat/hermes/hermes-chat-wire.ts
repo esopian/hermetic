@@ -120,8 +120,7 @@ export function isoOrNull(v: unknown): string | null {
  * `wss://host/api/ws?token=…`, from the `https://host/` the caller resolved.
  *
  * The return value of this function is a credential. It goes to `deps.openSocket`
- * and nowhere else; nothing built from it may reach an error message, a log
- * line or a response body without passing `stripToken` first.
+ * and nowhere else; never echo the query or a transport error that may contain it.
  */
 export function socketUrl(baseUrl: string, token: string): string {
   const url = new URL("/api/ws", baseUrl);
@@ -142,9 +141,7 @@ export function originOf(baseUrl: string): string {
 /**
  * Removes the live session token from a string that came from somewhere else.
  *
- * The belt to `originOf`'s braces: this adapter controls the messages it writes,
- * but not the ones a `ChatSocket` implementation or the runtime attaches to a
- * failed upgrade, and those are built from the URL that was dialled.
+ * For dashboard detail text only. A socket URL may encode the token instead.
  */
 export function stripToken(text: string, token: string): string {
   return token ? text.split(token).join("[redacted]") : text;

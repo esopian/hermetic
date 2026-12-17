@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { ApplyRequest, FleetManifest } from "@hermetic/core/schema";
+import { HERMES_DASHBOARD_TOKEN } from "@hermetic/core/shared";
 import { HERMES_OLD_VERSION_RUNNING, browserBuildKey, hermesBundleKey } from "@hermetic/core/schema";
 import { HERMETIC_RENDERED_MARKER, apply, resetAptIndexState } from "../src/apply/index.ts";
 import { APPLY_PENDING_PATH } from "../src/apply-pending.ts";
@@ -41,7 +42,7 @@ import { run } from "../src/main.ts";
 import { USER_DATA_JSON_PATH } from "../src/userdata.ts";
 import { captureOutput } from "./quiet.ts";
 import { expectNotRan, ranInOrder, unwrapped } from "./fake-host.ts";
-import { BoxHost } from "./fake-box.ts";
+import { BoxHost, fakeCommitSha } from "./fake-box.ts";
 import {
   RecordingSink,
   TEST_AGENTS_TABLE,
@@ -3024,5 +3025,258 @@ describe("the browser session while held, on a t4g.small", () => {
 
     expectNotRan(host, /^systemctl (stop|restart) (xvfb|hermetic-wm|x11vnc|novnc|hermetic-browser)@/);
     expect(up()).toEqual(SESSION);
+  });
+});
+
+/**
+ * Adopting Hermes 1.0.6 on a box already running 0.23.1 — one version change
+ * further than the v0.21.5 → v0.23.1 tests above, and the one shape they cannot
+ * reach: both sides read their version from an install stamp, so the stamp has
+ * to travel with the checkout in both directions. The private dashboard and
+ * the plugin preflight add two failure paths before a swap can be sealed.
+ */
+describe("adopting 1.0.6 from 0.23.1", () => {
+  /** One version change beyond `NEW`: a stamp-reading checkout, exactly like 0.23.1. */
+  const NEXT = { hermes_ref: "v1.0.6", hermes_version: "1.0.6" };
+  /** A plugin's own store beside the agent's: covered by the backup wherever it sits under the home. */
+  const PLUGIN_REL = "plugins/acme-memory/state.db";
+  const PLUGIN_DB = `${HOME}/${PLUGIN_REL}`;
+  const onNext = (): boolean => host.hermesCheckedOutRef === NEXT.hermes_ref;
+  const pluginBody = (path: string = PLUGIN_DB): string | undefined =>
+    host.files.get(path)?.content.slice(16);
+  const stamp = (): { commit?: string; baseVersion?: string; displayVersion?: string } =>
+    JSON.parse(host.files.get(HERMES_INSTALL_STAMP)?.content ?? "null");
+
+  beforeEach(() => {
+    host.hermesVersionByRef.set(NEXT.hermes_ref, NEXT.hermes_version);
+    // 1.0.6 reads its version from the install stamp, as 0.23.1 does.
+    host.hermesStampRefs.add(NEXT.hermes_ref);
+    host.when(/^systemctl (start|restart) hermes-dashboard.service$/, () => {
+      if (onNext()) host.seed(HERMES_DASHBOARD_TOKEN, "a".repeat(64), "0640");
+      return null;
+    });
+    host.when(/:9120\/$/, { stdout: JSON.stringify({ ticket: "x".repeat(43) }) });
+    host.when(/:9120\/webapp\/window-session$/, { stdout: JSON.stringify({ token: "a".repeat(64) }) });
+  });
+
+  /** A box that adopted 0.23.1, with the agent's store and one plugin's beside it. */
+  async function boxOn0231(state: string): Promise<void> {
+    await apply(makeManifest(NEW), { host });
+    writeState(state);
+    host.seedBytes(PLUGIN_DB, sqlite("plugin state on 0.23.1"), "0600");
+  }
+
+  test("the upgrade stamps the 1.0.6 checkout and leaves the agent's and the plugin's stores alone", async () => {
+    await boxOn0231("sessions on 0.23.1");
+    host.commands.length = 0;
+
+    await apply(makeManifest(NEXT), { host });
+
+    expect(host.hermesCheckedOutRef).toBe(NEXT.hermes_ref);
+    // The stamp is what a 1.0.6 checkout reports from: it names 1.0.6 for this HEAD,
+    // not the 0.23.1 it replaced and not `git.<sha>`, which a bundle install cannot resolve.
+    expect(stamp()).toMatchObject({
+      commit: fakeCommitSha(NEXT.hermes_ref),
+      baseVersion: NEXT.hermes_version,
+      displayVersion: NEXT.hermes_version,
+    });
+    expect((await host.exec(["/usr/local/bin/hermes", "--version"])).stdout).toContain("v1.0.6");
+    // A forward move rewrites the checkout, not $HERMES_HOME: the data 0.23.1 wrote is what 1.0.6 opens.
+    expect(dbBody()).toBe("sessions on 0.23.1");
+    expect(pluginBody()).toBe("plugin state on 0.23.1");
+    // …and 0.23.1's copy was taken first, the plugin's store included, sealed once 1.0.6 was gated.
+    const [backup] = backups();
+    expect(backup).toStartWith(`${HERMES_BACKUP_ROOT}/hermes-v0.23.1-`);
+    expect(dbBody(`${backup}/home/state.db`)).toBe("sessions on 0.23.1");
+    expect(pluginBody(`${backup}/home/${PLUGIN_REL}`)).toBe("plugin state on 0.23.1");
+    expect(host.files.has(`${backup}/sealed.json`)).toBe(true);
+    expect(held()).toBe(false);
+    expect(host.runningUnits.has("hermes-gateway.service")).toBe(true);
+  });
+
+  test("a 1.0.6 gateway that never passes its gate rolls back onto the stamped 0.23.1 install and its stores", async () => {
+    await boxOn0231("sessions on 0.23.1");
+    // 1.0.6 migrates the stores as it starts; its gateway then stays down.
+    host.when(/^systemctl restart hermes-gateway\.service$/, () => {
+      if (onNext()) writeState("migrated by 1.0.6");
+      return null;
+    });
+    host.when(/^systemctl show -p ActiveState,SubState,NRestarts hermes-gateway\.service$/, () =>
+      onNext() ? { stdout: "ActiveState=failed\nSubState=failed\nNRestarts=0\n" } : null,
+    );
+
+    const err = await failure(NEXT);
+
+    expect(err.code).toBe("HERMES_UPGRADE_ROLLED_BACK");
+    // Back on 0.23.1: the checkout, the stamp it reads, and the version it reports.
+    expect(host.hermesCheckedOutRef).toBe(NEW.hermes_ref);
+    expect((await host.exec(["/usr/local/bin/hermes", "--version"])).stdout).toContain("v0.23.1");
+    expect(stamp()).toMatchObject({
+      commit: fakeCommitSha(NEW.hermes_ref),
+      baseVersion: NEW.hermes_version,
+      displayVersion: NEW.hermes_version,
+    });
+    expect(host.files.get(`${DIR}/.hermetic-ref`)?.content).toStartWith(`${NEW.hermes_ref}\n`);
+    // The old Hermes gets back the state it wrote; 1.0.6's migrated stores are moved aside, not deleted.
+    expect(dbBody()).toBe("sessions on 0.23.1");
+    expect(dbBody(`${movedAside()[0]}/home/state.db`)).toBe("migrated by 1.0.6");
+    expect(pluginBody()).toBe("plugin state on 0.23.1");
+    expect(held()).toBe(false);
+    expect(host.runningUnits.has("hermes-gateway.service")).toBe(true);
+  });
+
+  test("a downgrade to 0.23.1 puts the home 1.0.6 left — plugin store included — back before the old Hermes runs", async () => {
+    await boxOn0231("sessions on 0.23.1");
+    await apply(makeManifest(NEXT), { host });
+    // A 1.0.6 that ran: it migrated both stores and rewrote the plugin's own.
+    writeState("written by 1.0.6");
+    host.seedBytes(PLUGIN_DB, sqlite("plugin state on 1.0.6"), "0600");
+    // Sample the live state as the old Hermes is started: it must never see 1.0.6's.
+    const seen: Array<string | undefined> = [];
+    host.when(/^\/usr\/local\/bin\/hermes --version/, () => {
+      if (host.hermesCheckedOutRef === NEW.hermes_ref) seen.push(dbBody());
+      return null;
+    });
+    host.commands.length = 0;
+
+    await apply(makeManifest(NEW), { host });
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((body) => body === "sessions on 0.23.1")).toBe(true);
+    expect(dbBody()).toBe("sessions on 0.23.1");
+    expect(pluginBody()).toBe("plugin state on 0.23.1");
+    const [aside] = movedAside();
+    expect(aside).toStartWith(`${HERMES_BACKUP_ROOT}/post-v1.0.6-`);
+    expect(dbBody(`${aside}/home/state.db`)).toBe("written by 1.0.6");
+    expect(pluginBody(`${aside}/home/${PLUGIN_REL}`)).toBe("plugin state on 1.0.6");
+    // 1.0.6's stamp went with its checkout; the reinstall's stamp says what 0.23.1 runs.
+    expect(stamp()).toMatchObject({
+      commit: fakeCommitSha(NEW.hermes_ref),
+      baseVersion: NEW.hermes_version,
+    });
+    expect(host.runningUnits.has("hermes-gateway.service")).toBe(true);
+  });
+
+  test("an extracted channel detected before startup restores the earlier checkout", async () => {
+    await boxOn0231("sessions on 0.23.1");
+    host.when(/bin\/python -I -B - /, { code: 41, stderr: "FIXTURE_PRIVATE" });
+    const err = await failure(NEXT);
+    expect(err.code).toBe("HERMES_UPGRADE_ROLLED_BACK");
+    expect(err.message).toContain("feishu");
+    expect(JSON.stringify(err)).not.toContain("FIXTURE_PRIVATE");
+    expect(host.hermesCheckedOutRef).toBe(NEW.hermes_ref);
+    expect(dbBody()).toBe("sessions on 0.23.1");
+    expect(held()).toBe(false);
+  });
+
+  test("public health alone cannot seal a swap when the dashboard refuses ticket requests", async () => {
+    await boxOn0231("sessions on 0.23.1");
+    host.when(/:9120\/webapp\/window-session$/, { code: 22, stderr: "FIXTURE_PRIVATE" });
+    const err = await failure(NEXT);
+    expect(err.code).toBe("HERMES_UPGRADE_ROLLED_BACK");
+    expect(err.message).toContain("dashboard sign-in");
+    expect(JSON.stringify(err)).not.toContain("FIXTURE_PRIVATE");
+    expect(host.hermesCheckedOutRef).toBe(NEW.hermes_ref);
+    expect(held()).toBe(false);
+  });
+
+  test("a failed proxy launch restores the old login before a manifest-less 0.21.5 restart", async () => {
+    await boxOn(OLD, "sessions on 0.21.5");
+    const unit = "/etc/systemd/system/hermes-dashboard.service";
+    const nginx = "/etc/nginx/nginx.conf";
+    const previous = host.files.get(unit)!.content;
+    host.installedPackages.add("nginx");
+    host.seed(nginx, "legacy proxy", "0644");
+    const manifest = makeManifest({
+      ...NEXT,
+      hermesUnitBody: `[Service]\nEnvironment=HERMES_DASHBOARD_SESSION_TOKEN=file:${HERMES_DASHBOARD_TOKEN}\n`,
+    });
+    manifest.files.push({
+      path: nginx,
+      mode: "0644",
+      content: "private proxy",
+      restart_units: ["nginx.service"],
+    });
+    manifest.units.push("nginx.service");
+    host.when(/:9120\/$/, { code: 22 });
+    host.commands.length = 0;
+    const starts: (string | undefined)[] = [];
+    host.when(/^systemctl start hermes-dashboard.service$/, () => {
+      starts.push(host.files.get(unit)?.content);
+      return null;
+    });
+    await expect(apply(manifest, { host })).rejects.toMatchObject({
+      code: "HERMES_UPGRADE_ROLLED_BACK",
+      message: expect.stringContaining("dashboard sign-in"),
+    });
+    expect(host.commandsMatching(/:9120\/$/)).toHaveLength(3);
+    expect(starts).toEqual([previous]);
+    expect(await host.readFile(nginx)).toBe("legacy proxy");
+    expect(host.hermesCheckedOutRef).toBe(OLD.hermes_ref);
+  });
+
+  test("a box predating the dashboard rename gates the replacement and rolls back to the old unit", async () => {
+    await boxOn(OLD, "original sessions");
+    const legacy = "/etc/systemd/system/hermes.service";
+    const dashboard = "/etc/systemd/system/hermes-dashboard.service";
+    const content = `# ${HERMETIC_RENDERED_MARKER}\n[Service]\nExecStart=/usr/local/bin/hermes dashboard\n`;
+    for (const unit of UNITS) {
+      await host.remove(`/etc/systemd/system/${unit}`);
+      host.runningUnits.delete(unit);
+      host.enabledUnits.delete(unit);
+    }
+    host.seed(legacy, content);
+    host.runningUnits.add("hermes.service");
+    host.enabledUnits.add("hermes.service");
+    host.when(/:9120\/$/, { code: 22 });
+    const err = await failure(NEXT);
+    expect(err.code).toBe("HERMES_UPGRADE_ROLLED_BACK");
+    expect(err.message).toContain("dashboard sign-in");
+    expect(await host.readFile(legacy)).toBe(content);
+    expect(host.runningUnits.has("hermes.service")).toBe(true);
+    expect(host.enabledUnits.has("hermes.service")).toBe(true);
+    for (const unit of UNITS) {
+      expect(host.runningUnits.has(unit)).toBe(false);
+      expect(host.enabledUnits.has(unit)).toBe(false);
+    }
+    expect(await host.readFile(dashboard)).toBeNull();
+    expect(dbBody()).toBe("original sessions");
+  });
+
+  test("a rejected first start stays blocked across a reboot and a same-pin retry", async () => {
+    writeState("reattached sessions");
+    let migrated = false;
+    host.when(/bin\/python -I -B - /, () => ({ code: migrated ? 0 : 41 }));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(apply(makeManifest(NEXT), { host })).rejects.toMatchObject({
+        code: "HERMES_MISCONFIGURED",
+        message: expect.stringContaining("feishu"),
+      });
+      for (const unit of UNITS) {
+        await host.exec(["systemctl", "start", unit]);
+        expect(host.runningUnits.has(unit)).toBe(false);
+      }
+    }
+    migrated = true;
+    await apply(makeManifest(NEXT), { host });
+    for (const unit of UNITS) expect(host.runningUnits.has(unit)).toBe(true);
+    expect(dbBody()).toBe("reattached sessions");
+    expect(held()).toBe(false);
+  });
+
+  test("an unrelated config restart is not held hostage by a migration-only diagnostic", async () => {
+    await apply(makeManifest(NEXT), { host });
+    host.when(/bin\/python -I -B - /, { code: 41 });
+    const result = await apply(makeManifest({ ...NEXT, hermesConfigBody: "new config" }), { host });
+    expect(result.restarted).toContain("hermes-dashboard.service");
+  });
+
+  test("a 1.x patch downgrade without a validated backup leaves the newer stores in place", async () => {
+    await apply(makeManifest(NEXT), { host });
+    writeState("new schema");
+    const err = await failure({ hermes_ref: "v1.0.5", hermes_version: "1.0.5" });
+    expect(err.code).toBe("HERMES_RESTORE_REFUSED");
+    expect(host.hermesCheckedOutRef).toBe(NEXT.hermes_ref);
+    expect(dbBody()).toBe("new schema");
   });
 });

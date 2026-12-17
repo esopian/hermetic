@@ -17,7 +17,7 @@ import { hermesDeferral } from "../packages/core/src/agents/converge.ts";
 import { BUILD_VERSIONS } from "../packages/core/src/build-versions.ts";
 import { hermesRefFor, hermesTagVersion } from "../packages/core/src/shared/hermes.ts";
 
-const PINS = ["0.21.5", BUILD_VERSIONS.hermes];
+const PINS = ["0.21.5", "0.23.1", BUILD_VERSIONS.hermes];
 
 /** One heartbeat tick against a Hermes whose `/api/health` says `version`; what the row got. */
 async function reported(version: string): Promise<string | undefined> {

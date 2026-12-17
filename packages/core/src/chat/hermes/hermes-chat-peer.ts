@@ -21,7 +21,7 @@ import {
 } from "./hermes-chat-types.ts";
 import type { ChatConnection } from "./hermes-chat-connect.ts";
 import type { RequestPool } from "./hermes-chat-pool.ts";
-import { describe, discardBody, record, stripToken, timedRead } from "./hermes-chat-wire.ts";
+import { discardBody, record, stripToken, timedRead } from "./hermes-chat-wire.ts";
 
 /** What `createChatPeer` needs, and nothing more. */
 export interface ChatPeerDeps {
@@ -67,6 +67,7 @@ export function createChatPeer(deps: ChatPeerDeps) {
       try {
         response = await conn.fetch(new URL(path, box.baseUrl), {
           method,
+          redirect: "error",
           headers: {
             ...DIRECT_DIAL_HEADERS,
             "X-Hermes-Session-Token": tok,
@@ -75,12 +76,9 @@ export function createChatPeer(deps: ChatPeerDeps) {
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           signal: opts.signal ?? null,
         });
-      } catch (error) {
+      } catch {
         checkAbort(opts.signal, "Bot Mode");
-        throw chatError(
-          CHAT_ERROR_CODES.UNREACHABLE,
-          `${box.instance}: dashboard request failed (${stripToken(describe(error), tok)})`,
-        );
+        throw chatError(CHAT_ERROR_CODES.UNREACHABLE, `${box.instance}: dashboard request failed`);
       }
       if (response.status === 401 && cached && attempt === 0) {
         discardBody(response);
@@ -96,7 +94,7 @@ export function createChatPeer(deps: ChatPeerDeps) {
         let why = "";
         if (opts.detail && [400, 404, 409].includes(response.status)) {
           const detail = record(await response.json().catch(() => null)).detail;
-          if (typeof detail === "string") why = `: ${detail}`;
+          if (typeof detail === "string") why = `: ${stripToken(detail, tok)}`;
         } else discardBody(response);
         throw new HermeticError(
           response.status === 404
@@ -109,7 +107,15 @@ export function createChatPeer(deps: ChatPeerDeps) {
           `${box.instance}: dashboard ${method} failed (HTTP ${response.status})${why}`,
         );
       }
-      return response.json();
+      try {
+        return await response.json();
+      } catch (error) {
+        checkAbort(opts.signal, "Bot Mode");
+        // Older dashboards return SPA HTML for absent routes. Archive uses
+        // SyntaxError to detect that case; the parser's excerpt can contain a token.
+        if (error instanceof SyntaxError) throw new SyntaxError("Dashboard did not return JSON");
+        throw chatError(CHAT_ERROR_CODES.PROTOCOL, `${box.instance}: dashboard did not return JSON`);
+      }
     }
   }
   async function botModeRpc(

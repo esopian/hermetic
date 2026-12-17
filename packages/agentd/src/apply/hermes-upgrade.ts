@@ -16,7 +16,13 @@
  * up by the ref being returned to, so both sides of a downgrade agree.
  */
 import { type AgentConfig, compareVersions } from "@hermetic/core/schema";
-import { HERMES_DASHBOARD_UNIT, HERMES_GATEWAY_UNIT, HERMES_HOME } from "@hermetic/core/shared";
+import {
+  HERMES_DASHBOARD_UNIT,
+  HERMES_GATEWAY_UNIT,
+  HERMES_HOME,
+  HERMES_PRIVATE_LAUNCH,
+} from "@hermetic/core/shared";
+import { checkDashboardLaunch } from "../dashboard-launch.ts";
 import { dropApplyPendingUnit, readApplyPending, writeApplyPending } from "../apply-pending.ts";
 import { AgentdError } from "../errors.ts";
 import type { Emit } from "../events.ts";
@@ -115,7 +121,7 @@ const HOLD_CONF =
   `[Unit]\nConditionPathExists=!${HERMES_HOLD_PATH}\n`;
 
 // While held, a manual `systemctl start` of a Hermes unit is a silent no-op (its condition fails).
-async function hold(host: Host, units: readonly string[]): Promise<void> {
+export async function holdHermes(host: Host, units: readonly string[]): Promise<void> {
   let wrote = false;
   for (const unit of units) {
     if ((await host.readFile(holdDropIn(unit))) === HOLD_CONF) continue;
@@ -150,6 +156,14 @@ export async function releaseHold(host: Host): Promise<void> {
 async function startUnits(host: Host, units: readonly string[]): Promise<void> {
   await releaseHold(host);
   for (const unit of units) await host.exec(["systemctl", "start", unit]);
+}
+
+// The old unit list is the rollback target. A box predating the dashboard
+// rename may also acquire a new writer while applying the target manifest.
+function swapUnits(units: readonly string[], version: string): readonly string[] {
+  return compareVersions(version, HERMES_PRIVATE_LAUNCH) >= 0
+    ? [...new Set([...units, HERMES_DASHBOARD_UNIT, HERMES_GATEWAY_UNIT])]
+    : units;
 }
 
 // --- the browser session -----------------------------------------------------
@@ -512,7 +526,7 @@ export async function swapHermes(input: SwapInput): Promise<void> {
   }
 
   try {
-    await hold(host, units);
+    await holdHermes(host, swapUnits(units, version));
     milestone(host, emit, `held ${units.join(", ")} to move hermes from ${fromRef} to ${ref}`);
     for (const unit of units) {
       say(`stopping ${unit} to move hermes from ${fromRef} to ${ref}`);
@@ -569,7 +583,7 @@ export async function swapHermes(input: SwapInput): Promise<void> {
           : untouched &&
             from.ref !== ref &&
             from.version !== null &&
-            series(from.version) === series(version) &&
+            patchCompatible(from.version, version) &&
             (await readSwapGate(host)) === null;
       if (patch) {
         say(
@@ -836,9 +850,10 @@ export async function rollBack(r: Rollback, cause: unknown): Promise<never> {
       [...new Set([...(pending?.units ?? []), ...units])],
       pending?.config_hash ?? null,
     );
-    await hold(host, units);
-    for (const unit of units) await host.exec(["systemctl", "stop", unit]);
-    await requireStopped(host, units);
+    const writers = swapUnits(units, gate.to_version);
+    await holdHermes(host, writers);
+    for (const unit of writers) await host.exec(["systemctl", "stop", unit]);
+    await requireStopped(host, writers);
     const restore = { backup, toVersion: from.ref, leftVersion: ref };
     movedAside = await completedRestore(host, restore, rolling.since);
     if (movedAside === null) {
@@ -861,6 +876,14 @@ export async function rollBack(r: Rollback, cause: unknown): Promise<never> {
       }
     }
     await ensureHermesHomeOwnership(host, false);
+    // A pre-rename install can have neither modern unit. Do not let one
+    // introduced by this swap start against the old checkout at the next boot.
+    for (const unit of writers) {
+      const path = `${UNIT_DIR}/${unit}`;
+      if (units.includes(unit) || (await host.lstat(path)) === null) continue;
+      await must(host, ["systemctl", "disable", "--now", unit]);
+      if (unit === HERMES_DASHBOARD_UNIT) await host.remove(path);
+    }
     await steps.checkoutPrevious(from);
     // The set-aside install needs no network; reinstalling is the fallback.
     const kept = await steps.restorePrevious(from);
@@ -992,7 +1015,7 @@ export async function verifySwap(host: Host, emit: Emit, ref: string): Promise<v
       [...new Set([...(owed?.units ?? []), ...down.units])],
       owed?.config_hash ?? null,
     );
-    await hold(host, down.units);
+    await holdHermes(host, down.units);
     for (const unit of down.units) await host.exec(["systemctl", "stop", unit]);
     throw new AgentdError(
       "HERMES_RESTORE_FAILED",
@@ -1010,12 +1033,15 @@ type GateTarget = Pick<SwapGate, "to_ref" | "units"> & { readonly to_version: st
 async function awaitHermesUp(host: Host, emit: Emit, gate: GateTarget): Promise<void> {
   const want = gate.to_version ?? gate.to_ref;
   emit(opEvent("units", 0.78, `waiting for hermes ${want} to come up`, host.now()));
-  const watchGateway = gate.units.includes(HERMES_GATEWAY_UNIT);
-  const watchHealth = gate.units.includes(HERMES_DASHBOARD_UNIT);
+  const privateLaunch =
+    gate.to_version !== null && compareVersions(gate.to_version, HERMES_PRIVATE_LAUNCH) >= 0;
+  const watchGateway = privateLaunch || gate.units.includes(HERMES_GATEWAY_UNIT);
+  const watchHealth = privateLaunch || gate.units.includes(HERMES_DASHBOARD_UNIT);
   const start = host.now().getTime();
   let baseline: number | null = null;
   let healthySince: number | null = null;
   let restartsWhenHealthy: number | null = null;
+  let launchFailures = 0;
   let seen = "";
   for (;;) {
     const now = host.now().getTime();
@@ -1052,7 +1078,17 @@ async function awaitHermesUp(host: Host, emit: Emit, gate: GateTarget): Promise<
       healthySince = now;
       restartsWhenHealthy = restarts;
     }
-    if (healthySince !== null && now - healthySince >= HERMES_GATE_STABLE_MS) break;
+    if (healthySince !== null && now - healthySince >= HERMES_GATE_STABLE_MS) {
+      // Public health is not evidence that a private dashboard can admit anyone.
+      if (privateLaunch && !(await checkDashboardLaunch(host))) {
+        if (++launchFailures >= 3)
+          throw unhealthy(
+            gate,
+            "dashboard sign-in",
+            "could not exchange a window ticket through nginx",
+          );
+      } else break;
+    }
     // A stability window that opened within the budget runs to its end.
     const windowOpen = healthySince !== null && healthySince - start < HERMES_GATE_TIMEOUT_MS;
     if (now - start >= HERMES_GATE_TIMEOUT_MS && !windowOpen) throw unhealthy(gate, "timeout", seen);
@@ -1096,8 +1132,13 @@ function unhealthy(gate: GateTarget, reason: string, seen: string): AgentdError 
 
 // --- small helpers -------------------------------------------------------------
 
-/** `0.23` of `0.23.1`: the part a Hermes release migrates its stores on. */
-const series = (version: string): string => version.split(".").slice(0, 2).join(".");
+/** The legacy patch shortcut is not a store compatibility guarantee for Hermes 1.x. */
+export function patchCompatible(from: string, to: string): boolean {
+  return (
+    from.startsWith("0.") &&
+    from.split(".").slice(0, 2).join(".") === to.split(".").slice(0, 2).join(".")
+  );
+}
 
 /**
  * A restore after something already moved this apply: a refusal no longer

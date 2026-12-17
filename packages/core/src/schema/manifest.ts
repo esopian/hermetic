@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_PROVIDER_KEY_SLOT } from "../shared/box.ts";
+import { HERMES_PRIVATE_LAUNCH } from "../shared/hermes.ts";
 import {
   MEMORY_HONCHO_CAPABILITY,
   MEMORY_PRISM_CAPABILITY,
@@ -335,6 +336,7 @@ export const AGENT_CONFIG_CAPABILITIES = {
    * refuses it.
    */
   "hermes-0.22-install": "stop, back up and swap Hermes 0.22+ with a validated pre-upgrade copy",
+  "hermes-private-launch": "broker one-use tickets for the Hermes 1.0.1+ dashboard",
 } as const;
 export type AgentCapability = keyof typeof AGENT_CONFIG_CAPABILITIES;
 
@@ -364,6 +366,9 @@ export function requiredCapabilities(manifest: {
     compareVersions(manifest.hermes_version, "0.22.0") >= 0
   ) {
     out.push("hermes-0.22-install");
+    if (compareVersions(manifest.hermes_version, HERMES_PRIVATE_LAUNCH) >= 0) {
+      out.push("hermes-private-launch");
+    }
   }
   if (manifest.units.some((u) => /^hermes-gateway.*\.service$/.test(u))) out.push("gateway-unit");
   if (manifest.files.some((f) => (f.restart_units?.length ?? 0) > 0)) out.push("restart-units");

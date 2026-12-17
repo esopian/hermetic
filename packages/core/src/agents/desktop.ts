@@ -8,14 +8,10 @@
  * row reader for the node's real name, the name rule, and the adapter. Nothing
  * from the lifecycle closure.
  *
- * **Why a command exists at all.** Desktop cannot discover the token for
- * itself. Upstream's Electron shell scrapes `window.__HERMES_SESSION_TOKEN__`
- * from `GET /` only for a backend it spawned locally
- * (`apps/desktop/electron/dashboard-token.ts`); a *remote* gateway is expected
- * to come with a token the operator pastes into the form, and with none saved
- * the connection test still passes — it skips the WebSocket leg it has no
- * credential for — while the real attach fails. So the failure this command
- * prevents is the one that looks like success.
+ * **Why a command exists at all.** The remote gateway form needs a token
+ * the operator can paste. Only Hermetic knows how to request a one-use
+ * ticket from the box and exchange it with the current dashboard. Older
+ * boxes supply the token in the SPA instead.
  *
  * **Why the token is printed rather than hidden.** §8.3's rule is that a secret
  * is never *logged, echoed or written to disk* on the laptop; answering a
@@ -65,9 +61,9 @@ export interface DesktopAttach {
    * Desktop's "Session token" — `X-Hermes-Session-Token` on its REST calls and
    * `?token=` on its WebSocket.
    *
-   * Scraped now, not remembered: upstream mints it with
-   * `secrets.token_urlsafe(32)` at dashboard start unless
-   * `HERMES_DASHBOARD_SESSION_TOKEN` is set, which hermetic does not set, so the
+   * Fetched now, not remembered: upstream mints it with
+   * `secrets.token_urlsafe(32)` on older releases. From 1.0.1 the unit
+   * provisions a fresh token file on each start. In either case the
    * value changes on every reboot, `hermeticd apply`, `hermes update` and agent
    * recreate. `rotates` says so on the wire, so a head does not have to know it
    * to warn about it.

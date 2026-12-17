@@ -627,14 +627,14 @@ describe("seam: the agent config core renders is the one hermeticd applies", () 
    */
   test("a 0.22+ pin asks for hermes-0.22-install, and hermeticd advertises it", () => {
     expect(requiredCapabilities(rendered.manifest)).not.toContain("hermes-0.22-install");
-    for (const hermes_version of ["0.22.0", "0.23.1"]) {
+    for (const hermes_version of ["0.22.0", "0.23.1", "1.0.6"]) {
       const next = renderAgentConfig({
         name: "atlas",
         size: "small",
         provider: "anthropic",
         secrets_mode: "none",
         hermes_version,
-        hermes_ref: "v2026.8.31",
+        hermes_ref: `v${hermes_version}`,
         chrome_ref: CHROME_REF,
         region: "us-east-1",
         tailnet: "tail0.ts.net",
@@ -642,6 +642,9 @@ describe("seam: the agent config core renders is the one hermeticd applies", () 
       } as unknown as RenderInput);
       expect([...(next.manifest.requires ?? [])]).toContain("hermes-0.22-install");
       expect(parseManifest(overTheWire(next.manifest)).requires).toContain("hermes-0.22-install");
+      expect(next.manifest.requires?.includes("hermes-private-launch")).toBe(
+        hermes_version === "1.0.6",
+      );
     }
     expect(HERMETICD_CAPABILITIES.has("hermes-0.22-install")).toBe(true);
   });

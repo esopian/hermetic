@@ -166,6 +166,17 @@ export async function serveFilesSocket(
   listen: UnixListen = bunUnixListen,
   path: string = FILES_SOCKET_PATH,
 ): Promise<{ stop(): void }> {
+  return serveGroupSocket(host, path, HERMES_ACCOUNT, handler, listen);
+}
+
+/** Restrict a root-owned socket to one service group from the moment it is bound. */
+export async function serveGroupSocket(
+  host: Host,
+  path: string,
+  group: "hermes" | "www-data",
+  handler: FilesSocketHandler,
+  listen: UnixListen = bunUnixListen,
+): Promise<{ stop(): void }> {
   const dir = path.slice(0, path.lastIndexOf("/"));
   await host.mkdir(dir, "0711");
   await host.chmod(dir, "0711");
@@ -180,7 +191,7 @@ export async function serveFilesSocket(
     process.umask(previous);
   }
   try {
-    await must(host, ["chown", `root:${HERMES_ACCOUNT}`, path]);
+    await must(host, ["chown", `root:${group}`, path]);
     await host.chmod(path, "0660");
   } catch (e) {
     server.stop();

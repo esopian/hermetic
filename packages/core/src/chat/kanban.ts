@@ -7,6 +7,7 @@
  * require the instance to be watched (`dashboardBox(…, false)`).
  */
 import * as S from "../schema/kanban.ts";
+import { KANBAN_DISABLED_HINT } from "../shared/kanban.ts";
 import type { AgentStatus } from "../schema/agent.ts";
 import type { ChatDeps } from "./chat.ts";
 import { HermeticError } from "../errors.ts";
@@ -19,8 +20,6 @@ const API = "/api/plugins/kanban";
 const DEADLINE_MS = 8_000;
 // shortcut: profiles and board slugs are cached 5 min per instance, so a profile added on the box shows late; read them on every poll if that matters.
 const META_TTL_MS = 5 * 60_000;
-/** The command that turns the bundled plugin on, run on the box. */
-export const KANBAN_ENABLE_HINT = "hermes plugins enable kanban";
 /** Statuses whose box is up, or coming up: the only ones the fleet-wide board reads. */
 const LIVE: ReadonlySet<AgentStatus> = new Set([
   "bootstrapping",
@@ -142,7 +141,7 @@ export function createKanban(deps: KanbanDeps) {
           ...base,
           state: "off",
           reason: `The kanban plugin is off on ${box.instance}, or its Hermes predates the board API.`,
-          hint: KANBAN_ENABLE_HINT,
+          hint: KANBAN_DISABLED_HINT,
         };
       // A 5xx, a body that is not JSON or not a board: the box answered, with something else.
       return {

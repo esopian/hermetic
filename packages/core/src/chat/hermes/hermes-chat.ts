@@ -15,20 +15,13 @@
  * notifications. There is no HTTP route that starts a turn; `/api/chat/*` has
  * exactly one member and it only stages an image.
  *
- * ## The auth, and why it is scraped out of an HTML page
+ * ## Dashboard authentication
  *
- * The dashboard binds in loopback/insecure mode. In that mode the only
- * credential is a per-process token minted at start-up, injected into the SPA
- * HTML as `window.__HERMES_SESSION_TOKEN__`, sent back as the
- * `X-Hermes-Session-Token` header on HTTP and as `?token=` on the WebSocket.
- * It is not a config key and it is not on disk: it dies with
- * `hermes-dashboard.service` and a new one appears on restart. So scraping it
- * out of `GET /` is not a shortcut around a real credential — it *is* the
- * documented mechanism, and the re-scrape path below is not an optimisation but
- * a requirement, because the token this adapter holds becomes wrong every time
- * the box's dashboard restarts. The tailnet ACL is the actual perimeter
- * (§7.2/§7.4); this token is a DNS-rebinding guard, not a secret from the
- * operator.
+ * Managed boxes answer a launch request with a one-use dashboard ticket.
+ * Older dashboards put the token directly in the SPA HTML. Either way the
+ * token goes back as `X-Hermes-Session-Token` on HTTP and `?token=` on the
+ * WebSocket. A restart can invalidate it, so a refused cached token gets
+ * one refresh. The box's own watcher can supply the token locally instead.
  *
  * ## The Host/Origin gate
  *
@@ -152,6 +145,7 @@ export function createHermesChat(deps: HermesChatDeps): HermesChatClient {
   const waitMs = deps.slotWaitMs ?? SLOT_WAIT_MS;
   const connection = createChatConnection({
     fetch: deps.fetch,
+    localToken: deps.localToken,
     openSocket: deps.openSocket,
     waitMs,
     ...(deps.devtap !== undefined ? { devtap: deps.devtap } : {}),

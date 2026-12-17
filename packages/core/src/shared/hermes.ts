@@ -389,6 +389,10 @@ export const HERMES_LEGACY_DASHBOARD_UNIT = "hermes.service";
  */
 export const HERMES_DASHBOARD_PORT = 9119;
 export const HERMES_PROXY_PORT = 9120;
+/** v1.0.1 stopped publishing a browser credential in the dashboard HTML. */
+export const HERMES_PRIVATE_LAUNCH = "1.0.1";
+export const HERMES_DASHBOARD_TOKEN = "/run/hermetic/dashboard.token";
+export const HERMES_LAUNCH_SOCKET = "/run/hermetic/dashboard.sock";
 /**
  * hermetic's half of the gateway unit. A drop-in rather than a rendered unit,
  * because the file above belongs to upstream: this is how the fleet's tmpfs

@@ -44,6 +44,7 @@ import { HERMETICD_VERSION } from "./version.ts";
 import { bootContext, log, stderrEmit, type Context, type RunDeps } from "./context.ts";
 import { withUpgradeHistory } from "./events.ts";
 import { backfillHomeRecord } from "./apply/hermes-home-record.ts";
+import { dashboardToken, serveDashboardLaunch } from "./dashboard-launch.ts";
 
 /**
  * The systemd service (§6.4): heartbeat every 30 s, self-update at start-up and
@@ -240,6 +241,10 @@ export async function serve(host: Host, deps: RunDeps = {}): Promise<void> {
     settings: filesSettings.current,
   });
 
+  // Heartbeats, RPC and repair converges must survive a broken launch socket.
+  await serveDashboardLaunch(host).catch((e: unknown) => {
+    log(`could not bind the dashboard socket: ${e instanceof Error ? e.message : String(e)}`);
+  });
   const listener = await serveRpc(
     {
       host,
@@ -296,6 +301,7 @@ function pushWatchLoop(
   const watcher = createWatcher({
     chat: createHermesChat({
       fetch: http,
+      localToken: () => dashboardToken(host),
       openSocket: bunChatSocket,
       now: () => host.now().toISOString(),
     }),

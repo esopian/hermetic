@@ -425,6 +425,7 @@ describe("a config the fleet's published release could not apply", () => {
       "browser-stack",
       "memory-provider",
       "hermes-0.22-install",
+      "hermes-private-launch",
     ]);
     await expect(hermetic.agents.set({ name: "atlas", size: "large" })).resolves.toBeTruthy();
   });

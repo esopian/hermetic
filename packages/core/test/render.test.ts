@@ -1083,6 +1083,37 @@ describe("the Hermes units follow the row's pin", () => {
     for (const path of UNITS) expect(fileAt(out, path)).toMatchSnapshot(path);
   });
 
+  test("only private-launch rows require a ticket broker; the gateway never inherits its token", () => {
+    for (const version of ["0.23.1", "1.0.0", "1.0.1", "1.0.6"]) {
+      const out = at(version);
+      const dashboard = fileAt(out, UNITS[0]!);
+      const gateway = fileAt(out, UNITS[1]!);
+      const managed = fileAt(out, "/etc/hermes/config.yaml");
+      const nginx = fileAt(out, "/etc/nginx/nginx.conf");
+      const firewall = fileAt(out, "/etc/hermetic/nftables.hermetic.nft");
+      const tickets = version === "1.0.1" || version === "1.0.6";
+      expect(out.manifest.requires?.includes("hermes-private-launch")).toBe(tickets);
+      expect(managed.includes("dashboard:\n  sessions: legacy")).toBe(version.startsWith("1."));
+      expect(managed.includes("allow_lazy_installs: false")).toBe(version.startsWith("1."));
+      expect(gateway).not.toContain("HERMES_DASHBOARD_SESSION_TOKEN");
+      expect(
+        dashboard.includes("HERMES_DASHBOARD_SESSION_TOKEN=file:/run/hermetic/dashboard.token"),
+      ).toBe(tickets);
+      expect(dashboard.includes("openssl rand -hex 32")).toBe(tickets);
+      expect(nginx.includes("proxy_pass http://unix:/run/hermetic/dashboard.sock;")).toBe(tickets);
+      expect(nginx.includes('if ($http_tailscale_user_login = "") { return 403; }')).toBe(tickets);
+      expect(firewall.includes("tcp dport 9120 meta skuid != 0 reject")).toBe(tickets);
+      if (tickets) {
+        const units = out.manifest.units;
+        const restarts = (path: string) =>
+          out.manifest.files.find((file) => file.path === path)?.restart_units;
+        expect(restarts("/etc/hermetic/nftables.hermetic.nft")).toContain("hermetic-nftables.service");
+        expect(restarts("/etc/nginx/nginx.conf")).toContain("nginx.service");
+        expect(units.indexOf("hermetic-nftables.service")).toBeLessThan(units.indexOf("nginx.service"));
+      }
+    }
+  });
+
   /**
    * From 0.22 the lazy-install target and agent-browser's Chrome path are read
    * nowhere, and the TUI must be told where Node is, since the disable flag

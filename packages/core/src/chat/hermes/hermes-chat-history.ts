@@ -43,17 +43,7 @@ import {
   type LeadingNotice,
 } from "./process-notice.ts";
 import { STEER_DISPLAY_KIND, unwrapSteer } from "./steer-marker.ts";
-import {
-  arr,
-  describe,
-  discardBody,
-  isoOrNull,
-  num,
-  rec,
-  str,
-  stripToken,
-  timedRead,
-} from "./hermes-chat-wire.ts";
+import { arr, discardBody, isoOrNull, num, rec, str, timedRead } from "./hermes-chat-wire.ts";
 import type { createCanonicalSessions } from "../../render/hermes-canonical.ts";
 import {
   SUBAGENT_TOOLS_MAX,
@@ -94,15 +84,13 @@ export function createChatHistory(deps: ChatHistoryDeps) {
       try {
         response = await conn.fetch(url, {
           method: "GET",
+          redirect: "error",
           headers: { ...DIRECT_DIAL_HEADERS, "X-Hermes-Session-Token": tok },
           signal: signal ?? null,
         });
-      } catch (error) {
+      } catch {
         checkAbort(signal, "chat.history");
-        throw chatError(
-          CHAT_ERROR_CODES.UNREACHABLE,
-          `${box.instance}: history read failed (${stripToken(describe(error), tok)})`,
-        );
+        throw chatError(CHAT_ERROR_CODES.UNREACHABLE, `${box.instance}: history read failed`);
       }
       if (response.status === 401 && cached && attempt === 0) {
         discardBody(response);

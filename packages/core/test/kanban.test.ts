@@ -74,7 +74,11 @@ describe("kanban.board state", () => {
 
   test("a 404 is off, with the enable hint", async () => {
     const [atlas] = (await kanban(throws("NOT_FOUND")).board({})).instances;
-    expect(atlas).toMatchObject({ state: "off", hint: "hermes plugins enable kanban", tasks: [] });
+    expect(atlas).toMatchObject({
+      state: "off",
+      hint: "hermes config get plugins.disabled",
+      tasks: [],
+    });
   });
 
   test("a 403 is not the disabled-plugin gate: unknown, naming the refusal", async () => {

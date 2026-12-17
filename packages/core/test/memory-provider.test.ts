@@ -792,6 +792,7 @@ describe("agents.create with a memory provider", () => {
         "provider-key-ref",
         "managed-env",
         "hermes-0.22-install",
+        "hermes-private-launch",
         MEMORY_PROVIDER_CAPABILITY,
       ],
     };

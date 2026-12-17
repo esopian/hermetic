@@ -7,8 +7,7 @@
  *
  * - a *cached* token that is refused is worth one re-scrape, and a freshly
  *   scraped one that is refused is not (see `connect`);
- * - nothing built from the socket URL may reach an error message without
- *   passing `stripToken` first (see `dial`).
+ * - transport errors can contain credentials, so never echo them (see `dial`).
  */
 import { checkAbort } from "../../abort.ts";
 import {
@@ -26,8 +25,8 @@ import {
   discardBody,
   isHermeticCode,
   originOf,
+  rec,
   socketUrl,
-  stripToken,
   timedRead,
 } from "./hermes-chat-wire.ts";
 import { TapSlot, type TapSource } from "./hermes-chat-devtap.ts";
@@ -35,10 +34,16 @@ import { REDACTED } from "../chat-redact.ts";
 
 /** `window.__HERMES_SESSION_TOKEN__="…"`, as the SPA HTML writes it. */
 const TOKEN_IN_HTML = /__HERMES_SESSION_TOKEN__\s*=\s*["']([^"']+)["']/;
+const TICKET_TYPE = "application/vnd.hermetic.ticket+json";
+
+function validToken(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "" && !/[\r\n]/.test(value);
+}
 
 /** What `createChatConnection` needs, and nothing more. */
 export interface ChatConnectionDeps {
   fetch: ChatFetch;
+  localToken?: HermesChatDeps["localToken"];
   openSocket: HermesChatDeps["openSocket"];
   /** How long to wait for a reply, resolved by the caller from `slotWaitMs`. */
   waitMs: number;
@@ -92,41 +97,77 @@ export function createChatConnection(deps: ChatConnectionDeps): ChatConnection {
     return token;
   }
 
-  async function scrapeOnce(box: BoxAddress, signal: AbortSignal | undefined): Promise<string> {
+  /** Both hops share the caller's deadline. Never forward a ticket to a redirect target. */
+  async function launch(box: BoxAddress, signal: AbortSignal, ticket?: string): Promise<Response> {
+    checkAbort(signal, "chat token scrape");
     let res: Response;
     try {
-      res = await deps.fetch(box.baseUrl, {
-        method: "GET",
-        headers: DIRECT_DIAL_HEADERS,
-        signal: signal ?? null,
+      const url = ticket ? new URL("/webapp/window-session", box.baseUrl).href : box.baseUrl;
+      res = await deps.fetch(url, {
+        method: ticket ? "POST" : "GET",
+        headers: ticket
+          ? { ...DIRECT_DIAL_HEADERS, "X-Hermes-Window-Ticket": ticket }
+          : { ...DIRECT_DIAL_HEADERS, "X-Hermetic-Launch": "1" },
+        redirect: "error",
+        signal,
       });
-    } catch (e) {
+    } catch {
       checkAbort(signal, "chat token scrape");
-      throw chatError(
-        CHAT_ERROR_CODES.UNREACHABLE,
-        `${box.instance}: dashboard did not answer (${describe(e)})`,
-        { instance: box.instance },
-      );
+      throw chatError(CHAT_ERROR_CODES.UNREACHABLE, `${box.instance}: dashboard did not answer`, {
+        instance: box.instance,
+      });
     }
-    if (!res.ok) {
+    if (!res.ok || res.redirected) {
       discardBody(res);
       throw chatError(
         CHAT_ERROR_CODES.UNREACHABLE,
-        `${box.instance}: dashboard answered HTTP ${res.status}`,
+        !ticket && res.status === 403
+          ? `${box.instance}: dashboard answered HTTP 403. Sign in to Tailscale with a personal account allowed to reach this box.`
+          : `${box.instance}: dashboard answered HTTP ${res.status}`,
         { instance: box.instance, status: res.status },
       );
     }
-    const html = await res.text().catch(() => "");
-    const found = TOKEN_IN_HTML.exec(html);
-    const token = found?.[1];
-    if (!token) {
-      // Gated/OAuth mode does not inject the token at all, and so does a box
-      // whose dashboard is still starting. Both land here, and both are the
-      // same answer for the operator: this box will not take a chat request yet.
+    return res;
+  }
+
+  async function scrapeOnce(box: BoxAddress, signal: AbortSignal): Promise<string> {
+    checkAbort(signal, "chat token scrape");
+    if (deps.localToken) {
+      let local: string | null;
+      try {
+        local = await deps.localToken();
+      } catch {
+        checkAbort(signal, "chat token scrape");
+        throw chatError(
+          CHAT_ERROR_CODES.NO_TOKEN,
+          `${box.instance}: local dashboard token unavailable`,
+        );
+      }
+      checkAbort(signal, "chat token scrape");
+      if (local !== null) {
+        if (validToken(local)) return local;
+        throw chatError(CHAT_ERROR_CODES.NO_TOKEN, `${box.instance}: invalid local dashboard token`);
+      }
+    }
+    const res = await launch(box, signal);
+    const type = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    let token: unknown;
+    if (type === TICKET_TYPE) {
+      // Never parse an invalid ticket as legacy HTML or expose JSON parser diagnostics.
+      const ticket = rec(await res.json().catch(() => null))?.ticket;
+      checkAbort(signal, "chat token scrape");
+      if (typeof ticket !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(ticket))
+        throw chatError(CHAT_ERROR_CODES.NO_TOKEN, `${box.instance}: invalid dashboard launch ticket`);
+      const exchange = await launch(box, signal, ticket);
+      token = rec(await exchange.json().catch(() => null))?.token;
+    } else {
+      token = TOKEN_IN_HTML.exec(await res.text().catch(() => ""))?.[1];
+    }
+    checkAbort(signal, "chat token scrape");
+    if (!validToken(token)) {
       throw chatError(
         CHAT_ERROR_CODES.NO_TOKEN,
-        `${box.instance}: no session token in the dashboard page ` +
-          `(gated auth mode, or the dashboard is still starting)`,
+        `${box.instance}: no session token from the dashboard`,
         { instance: box.instance },
       );
     }
@@ -178,20 +219,7 @@ export function createChatConnection(deps: ChatConnectionDeps): ChatConnection {
     }
   }
 
-  /**
-   * Opens one socket.
-   *
-   * The `catch` is doing security work, not ergonomics. The session token is
-   * carried in the socket's *query string*, so the URL is a live credential —
-   * and the `ChatSocket` implementations that reject `opened` build their
-   * message from that URL (`chat.ts`'s does: `chat socket failed: ${url}`).
-   * Interpolating that message into a `HermeticError` would put the token into
-   * the server's `~/.hermetic/portal.log`, into the JSON error body a head
-   * returns, and into the `runs` table — three places it outlives the process it
-   * belongs to. `stripToken` is therefore applied to every string that leaves
-   * this function, whatever produced it, and the message names the box's origin
-   * rather than the URL that was dialled.
-   */
+  /** The factory and `opened` can both fail with the URL, including a percent-encoded token. */
   async function dial(
     box: BoxAddress,
     tok: string,
@@ -199,22 +227,21 @@ export function createChatConnection(deps: ChatConnectionDeps): ChatConnection {
     tap?: TapSlot,
   ): Promise<Rpc> {
     const url = socketUrl(box.baseUrl, tok);
-    const socket = deps.openSocket(url, {
-      signal,
-      headers: DIRECT_DIAL_HEADERS,
-    });
-    tap?.conn("dial", { url: stripToken(url, tok), headers: DIRECT_DIAL_HEADERS });
-    const rpc = readRpc(socket, waitMs, box.instance, {}, tap);
+    const safeUrl = `${url.split("?")[0]}?token=[redacted]`;
+    tap?.conn("dial", { url: safeUrl, headers: DIRECT_DIAL_HEADERS });
+    let rpc: Rpc | undefined;
     try {
+      const socket = deps.openSocket(url, { signal, headers: DIRECT_DIAL_HEADERS });
+      rpc = readRpc(socket, waitMs, box.instance, {}, tap);
       await socket.opened;
       tap?.conn("open", { origin: originOf(box.baseUrl) }, "in");
-    } catch (e) {
-      tap?.conn("dial.refused", { error: stripToken(describe(e), tok) }, "in");
-      rpc.close();
+    } catch {
+      tap?.conn("dial.refused", { url: safeUrl }, "in");
+      rpc?.close();
+      checkAbort(signal, "chat connect");
       throw chatError(
         CHAT_ERROR_CODES.UNREACHABLE,
-        `${box.instance}: chat socket refused by ${originOf(box.baseUrl)} ` +
-          `(${stripToken(describe(e), tok)})`,
+        `${box.instance}: chat socket refused by ${originOf(box.baseUrl)} (${safeUrl})`,
         { instance: box.instance },
       );
     }

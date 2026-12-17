@@ -120,6 +120,11 @@ export function hermesActivity(
       return text(payload.key)
         ? make("notice", `notification:${payload.key}`, "Notice dismissed", "done")
         : null;
+    case "plugin.card":
+      // A committed note, not a tool call. Plugin UI directives are inert here.
+      return text(payload.plugin_id) && text(payload.card_id) && text(payload.text)
+        ? make("notice", `plugin:${payload.plugin_id}:${payload.card_id}`, String(payload.text), "done")
+        : null;
     case "session.reclaimed":
       return make(
         "notice",

@@ -35,6 +35,8 @@ import { createSideQuestions } from "../src/chat/hermes/hermes-chat-btw.ts";
 import type { SessionSockets, SharedRpc } from "../src/chat/hermes/hermes-chat-session-socket.ts";
 import { DURABLE_TOOL_ROWS, SESSION_HISTORY_PARAM_KEYS } from "./fixtures/hermes-history-contract.ts";
 import { HermeticError } from "../src/errors.ts";
+import { DevTap } from "../src/chat/devtap.ts";
+import { devtapBacklog, DEVTAP_CONVERSATION } from "./fixtures/devtap-box.ts";
 import { readRpc } from "../src/chat/hermes/hermes-chat-rpc.ts";
 import { HERMES_INTERNAL_EVENTS } from "../src/shared/hermes-internal-events.ts";
 import { Bot, ChatFrame, ChatMessage } from "../src/schema/index.ts";
@@ -1549,10 +1551,13 @@ describe("hermes-chat · the session token", () => {
     const h = harness(turnScript([RECORDED_MESSAGE_COMPLETE]));
     await collect(createHermesChat(h.deps).send(BOX, "d", "go"));
     expect(h.fetches[0]?.url).toBe(BOX.baseUrl);
-    // `Origin` and **only** `Origin`, on both hops. Serve's nginx already
+    // The launch header belongs only on GET /. Serve's nginx already
     // rewrites `Host`; sending one from here is not belt-and-braces, it is a
     // request aimed at the laptop's own loopback. See `DIRECT_DIAL_HEADERS`.
-    expect(h.fetches[0]?.headers).toEqual({ Origin: "http://127.0.0.1:9119" });
+    expect(h.fetches[0]?.headers).toEqual({
+      Origin: "http://127.0.0.1:9119",
+      "X-Hermetic-Launch": "1",
+    });
     expect(h.sockets[0]?.headers).toEqual({ Origin: "http://127.0.0.1:9119" });
     expect(Object.keys(h.fetches[0]?.headers ?? {})).not.toContain("Host");
     const url = new URL(h.sockets[0]?.url ?? "");
@@ -1656,6 +1661,165 @@ describe("hermes-chat · the session token", () => {
     await expect(createHermesChat(h.deps).sessions(BOX, "default")).rejects.toMatchObject({
       code: "CHAT_UNREACHABLE",
     });
+  });
+});
+
+const launchTicket = "FIXTURE-".padEnd(43, "_");
+const launchToken = "FIXTURE-token+/=";
+const ticketResponse = (ticket = launchTicket) =>
+  new Response(JSON.stringify({ ticket }), {
+    headers: { "Content-Type": "application/vnd.hermetic.ticket+json; charset=utf-8" },
+  });
+
+describe("hermes-chat · managed dashboard launch", () => {
+  test("spends one ticket, shares the token with REST and keeps both out of unredacted taps", async () => {
+    const h = harness(turnScript([RECORDED_MESSAGE_COMPLETE]));
+    const tap = new DevTap({ capture: "always", keep: 1000, redact: () => false });
+    const calls: { url: string; init?: RequestInit | undefined }[] = [];
+    const chat = createHermesChat({
+      ...h.deps,
+      devtap: () => tap,
+      fetch: async (input, init) => {
+        calls.push({ url: String(input), init });
+        if (calls.length === 1) return ticketResponse();
+        if (calls.length === 2) return Response.json({ token: launchToken });
+        return Response.json({ messages: [] });
+      },
+    });
+    const frames = await collect(chat.send(BOX, "default", "hi"));
+    expect(frames.at(-1)?.type).toBe("done");
+    expect(new URL(h.sockets[0]?.url ?? "").searchParams.get("token")).toBe(launchToken);
+    await chat.history(BOX, "default", { session: "stored" });
+    expect(calls).toHaveLength(3);
+    const origin = "http://127.0.0.1:9119";
+    expect(calls[0]).toMatchObject({
+      url: BOX.baseUrl,
+      init: { method: "GET", redirect: "error", headers: { Origin: origin, "X-Hermetic-Launch": "1" } },
+    });
+    expect(calls[1]?.url).toBe(new URL("/webapp/window-session", BOX.baseUrl).href);
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(calls[1]?.init?.headers).toEqual({ Origin: origin, "X-Hermes-Window-Ticket": launchTicket });
+    expect(calls[1]?.init?.body).toBeUndefined();
+    expect(calls[1]?.init?.redirect).toBe("error");
+    expect(calls[1]?.init?.signal).toBe(calls[0]?.init?.signal);
+    expect(calls[2]?.init).toMatchObject({
+      redirect: "error",
+      headers: { "X-Hermes-Session-Token": launchToken },
+    });
+    const records = await devtapBacklog(tap, DEVTAP_CONVERSATION);
+    expect(records.some((r) => r.type === "dial")).toBe(true);
+    const visible = JSON.stringify({ records, frames });
+    for (const secret of [launchTicket, launchToken, encodeURIComponent(launchToken)])
+      expect(visible).not.toContain(secret);
+  });
+
+  test("prefers the local token and falls back to legacy discovery only for null", async () => {
+    const h = harness();
+    let value: string | null = launchToken;
+    const chat = createHermesChat({ ...h.deps, localToken: async () => value });
+    expect(await chat.token(BOX)).toBe(launchToken);
+    expect(h.fetches).toHaveLength(0);
+    value = null;
+    expect(await chat.token(BOX)).toBe(FIXTURE_SESSION_TOKEN);
+    expect(h.fetches).toHaveLength(1);
+  });
+
+  test("invalid tickets never reach the exchange, even if the response embeds legacy HTML", async () => {
+    for (const ticket of [
+      launchTicket.slice(1),
+      `${launchTicket}x`,
+      `${launchTicket.slice(1)}/`,
+      DASHBOARD_HTML,
+    ]) {
+      let requests = 0;
+      const chat = createHermesChat({
+        ...harness().deps,
+        fetch: async () => {
+          requests++;
+          return ticketResponse(ticket);
+        },
+      });
+      await expect(chat.token(BOX)).rejects.toMatchObject({ code: "CHAT_NO_TOKEN" });
+      expect(requests).toBe(1);
+    }
+  });
+
+  test("failed exchanges never disclose headers, bodies, redirects or parser diagnostics", async () => {
+    const secret = `${launchTicket}:${launchToken}`;
+    for (const response of [
+      new Response(secret, { status: 307, headers: { Location: `https://invalid.example/${secret}` } }),
+      new Response(secret, { status: 403 }),
+      new Response(secret),
+      Response.json({ token: " " }),
+      Response.json({ token: [launchToken] }),
+      null,
+    ]) {
+      const h = harness();
+      let requests = 0;
+      const chat = createHermesChat({
+        ...h.deps,
+        fetch: async () => {
+          if (++requests === 1) return ticketResponse();
+          if (!response) throw new Error(secret);
+          return response;
+        },
+      });
+      const frames = await collect(chat.send(BOX, "default", "hi"));
+      expect(frames.at(-1)?.type).toBe("error");
+      expect(requests).toBe(2);
+      expect(h.sockets).toHaveLength(0);
+      expect(JSON.stringify(frames)).not.toContain(launchTicket);
+      expect(JSON.stringify(frames)).not.toContain(launchToken);
+    }
+  });
+
+  test("local read and synchronous socket errors do not expose raw or encoded credentials", async () => {
+    for (const failRead of [true, false]) {
+      const h = harness();
+      const chat = createHermesChat({
+        ...h.deps,
+        localToken: async () => {
+          if (failRead) throw new Error(launchToken);
+          return launchToken;
+        },
+        openSocket: (url) => {
+          throw new Error(url);
+        },
+      });
+      const frames = await collect(chat.send(BOX, "default", "hi"));
+      expect(frames.at(-1)).toMatchObject({
+        type: "error",
+        code: failRead ? "CHAT_NO_TOKEN" : "CHAT_UNREACHABLE",
+      });
+      expect(h.fetches).toHaveLength(0);
+      expect(JSON.stringify(frames)).not.toContain("FIXTURE-token");
+    }
+  });
+});
+
+describe("hermes-chat · Hermes 1.0 legacy events", () => {
+  test("keeps plugin notes and unsaved replies visible without rendering invalidations", async () => {
+    const h = harness(
+      turnScript([
+        eventFrame("groups.changed", 1, { room_ids: ["room"] }, ""),
+        eventFrame("model_catalog.changed", 2, {}, ""),
+        eventFrame("plugin.card", 3, { plugin_id: "notes", card_id: "one", text: "Report ready" }),
+        eventFrame("message.complete", 4, {
+          text: "Here it is",
+          status: "complete",
+          unsaved: "disk_full",
+          warning: "Storage is full.",
+        }),
+      ]),
+    );
+    const frames = body(await collect(createHermesChat(h.deps).send(BOX, "default", "hi")));
+    expect(blocks(frames)).toMatchObject([
+      { kind: "activity", category: "notice", title: "Report ready", state: "done" },
+      { kind: "text" },
+      { kind: "activity", category: "notice", title: "Storage is full.", state: "warning" },
+    ]);
+    expect(frames.find((f) => f.type === "delta")?.text).toBe("Here it is");
+    expect(frames.at(-1)?.type).toBe("done");
   });
 });
 
