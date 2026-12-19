@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { HermeticError } from "../src/errors.ts";
 import { FIXTURE_CONFIG, MemoryBackend, seedFixtureFleet } from "../src/backend/memory.ts";
+import { AGENT_CAPABILITY_LIST } from "../src/schema/manifest.ts";
 import {
   AgentConfig,
   AgentMemory,
@@ -51,7 +52,6 @@ import { memoryLlmFor, renderMemory } from "../src/render/render-memory.ts";
 import {
   assertMemoryLlm,
   assertMemorySized,
-  memoryCapabilities,
   memoryLlmSupported,
   memoryOf,
   resolveMemoryProvider,
@@ -282,15 +282,6 @@ describe("resolving and checking a create's memory provider", () => {
     expect(codeOf(() => assertMemoryLlm("hindsight", "openai", narrowed))).toBeNull();
     expect(codeOf(() => assertMemoryLlm(null, "bedrock", narrowed))).toBeNull();
   });
-
-  test("the capabilities a choice adds", () => {
-    expect(memoryCapabilities(null)).toEqual([]);
-    expect(memoryCapabilities("holographic")).toEqual([MEMORY_PROVIDER_CAPABILITY]);
-    expect(memoryCapabilities("hindsight")).toEqual([
-      MEMORY_PROVIDER_CAPABILITY,
-      MEMORY_SERVICE_CAPABILITY,
-    ]);
-  });
 });
 
 describe("mapping the agent's model onto a memory server", () => {
@@ -358,6 +349,7 @@ const HINDSIGHT_PLUGIN_ENV = [
   "Environment=HINDSIGHT_MODE=local_external",
   "Environment=HINDSIGHT_API_URL=http://127.0.0.1:8888",
   "Environment=HINDSIGHT_BANK_ID=hermes",
+  "Environment=HERMETIC_HINDSIGHT_RECALL_TYPES=observation,world,experience",
   "Environment=HINDSIGHT_BUDGET=mid",
   "Environment=HINDSIGHT_TIMEOUT=120",
 ];
@@ -583,6 +575,8 @@ describe("rendering an agent with each memory provider", () => {
       "  auto_update_check_hours: 0\n  hermes-memory-store:\n    mirror_memory_writes: true\n",
     );
     expect(at({ provider: "holographic" }, "0.22.0")).toInclude("mirror_memory_writes: true");
+    expect(at({ provider: "openviking" }, "1.0.6")).toInclude("built-in memory tool");
+    expect(at({ provider: "openviking" }, "0.21.5")).not.toInclude("viking_remember");
     expect(file(holo, HERMES_MANAGED_CONFIG)).not.toInclude("hermes-memory-store");
     expect(at({ provider: "holographic" }, "0.21.5")).not.toInclude("hermes-memory-store");
     for (const memory of [
@@ -778,39 +772,56 @@ describe("agents.create with a memory provider", () => {
     }
   });
 
-  test("a published hermeticd without memory-service refuses a service provider before anything exists", async () => {
-    const { backend, hermetic } = freshFleet();
+  function publishWithout(backend: MemoryBackend, missing: string) {
     const manifest = JSON.parse(new TextDecoder().decode(backend.objects.get("manifest.json")!)) as {
-      hermeticd: Record<string, unknown>;
+      hermeticd: { capabilities: string[] };
     };
-    manifest.hermeticd = {
-      ...manifest.hermeticd,
-      capabilities: [
-        "gateway-unit",
-        "restart-units",
-        "browser-stack",
-        "provider-key-ref",
-        "managed-env",
-        "hermes-0.22-install",
-        MEMORY_PROVIDER_CAPABILITY,
-      ],
-    };
+    manifest.hermeticd.capabilities = AGENT_CAPABILITY_LIST.filter((c) => c !== missing);
     backend.objects.set("manifest.json", new TextEncoder().encode(JSON.stringify(manifest)));
+  }
 
-    let error: HermeticError | null = null;
-    try {
-      await drain(hermetic.agents.create({ name: "kite", memory_provider: "hindsight" }));
-    } catch (e) {
-      error = e as HermeticError;
-    }
+  test.each([
+    "bedrock-profile",
+    "hindsight-recall",
+    "hermes-private-launch",
+    MEMORY_SERVICE_CAPABILITY,
+  ])("a published hermeticd without %s refuses create before claiming the name", async (missing) => {
+    const { backend, hermetic } = freshFleet();
+    publishWithout(backend, missing);
+    const error = await errorOfAsync(() =>
+      drain(
+        hermetic.agents.create({ name: "kite", provider: "bedrock", memory_provider: "hindsight" }),
+      ),
+    );
     expect(error?.code).toBe("HERMETICD_UNAVAILABLE");
-    expect(error?.message).toInclude(MEMORY_SERVICE_CAPABILITY);
+    expect(error?.message).toInclude(missing);
     expect(await backend.store.agents.get("kite")).toBeNull();
     expect(backend.params.has("/hermes/fxtr0001/kite/ts-key")).toBe(false);
+    expect(backend.mutations).not.toContain("tailscale.mintAuthKey");
 
-    // The same fleet still creates an in-process provider.
-    await drain(hermetic.agents.create({ name: "kite", memory_provider: "holographic" }));
-    expect((await backend.store.agents.get("kite"))!.memory).toEqual({ provider: "holographic" });
+    if (missing === MEMORY_SERVICE_CAPABILITY || missing === "hindsight-recall") {
+      // The same fleet still creates an in-process provider.
+      await drain(hermetic.agents.create({ name: "kite", memory_provider: "holographic" }));
+      expect((await backend.store.agents.get("kite"))!.memory).toEqual({ provider: "holographic" });
+    }
+  });
+
+  test("a missing Bedrock capability stops recreate before the old instance is terminated", async () => {
+    const backend = seedFixtureFleet(new MemoryBackend());
+    const hermetic = testHermetic({ backend, config: FIXTURE_CONFIG });
+    const before = (await backend.store.agents.get("atlas"))!;
+    publishWithout(backend, "bedrock-profile");
+    const error = await errorOfAsync(() =>
+      drain(hermetic.agents.recreate({ name: "atlas", yes: true })),
+    );
+    expect(error?.code).toBe("HERMETICD_UNAVAILABLE");
+    expect(backend.mutations).not.toContain("compute.terminate");
+    expect(backend.mutations).not.toContain("tailscale.mintAuthKey");
+    expect(await backend.store.agents.get("atlas")).toMatchObject({
+      status: before.status,
+      instance_id: before.instance_id,
+      lock: null,
+    });
   });
 
   /**

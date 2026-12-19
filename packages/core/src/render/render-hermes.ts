@@ -345,6 +345,19 @@ export function hermesManagedConfig(input: RenderInput): string {
   // (`render-system.ts`); pinned off so enabling it cannot collide. Inert before 0.22.
   lines.push("webapp:", "  enabled: false");
 
+  // The 1.0 dashboard otherwise relays to a different session authority. Its
+  // protocol does not support our session source, seeded branches or replay.
+  if (compareVersions(input.hermes_version, "1.0.0") >= 0) {
+    lines.push(
+      "dashboard:",
+      "  sessions: legacy",
+      // The catalog now installs default plugins at startup. Keep the same
+      // dependency policy for interactive CLI starts as for the units.
+      "security:",
+      "  allow_lazy_installs: false",
+    );
+  }
+
   /**
    * Outbound media (`gateway/media_policy.py`). `strict` narrows which files a
    * `MEDIA:` tag or `send_message` may deliver to a messaging platform to the
@@ -362,10 +375,16 @@ export function hermesManagedConfig(input: RenderInput): string {
 
   // Managed, not seeded: the hint describes the surface hermetic drives, so an
   // agent's own config must not be able to shadow it.
+  // viking_remember submits a session for selective extraction, not an
+  // exact write. The pinned plugin mirrors Hermes's native memory mutations.
+  const exactMemory =
+    input.memory?.provider === "openviking" && compareVersions(input.hermes_version, "0.22.0") >= 0
+      ? " When the user explicitly asks to remember an exact fact or preference, use the built-in memory tool (target 'user' for user facts, 'memory' for project notes). OpenViking mirrors successful writes. viking_remember only submits material for selective extraction; never report that submission alone as a saved fact."
+      : "";
   lines.push(
     "platform_hints:",
     "  " + HERMETIC_SESSION_SOURCE + ":",
-    "    replace: " + yamlString(HERMETIC_PLATFORM_HINT),
+    "    replace: " + yamlString(HERMETIC_PLATFORM_HINT + exactMemory),
   );
 
   lines.push("");

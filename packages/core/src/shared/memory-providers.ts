@@ -228,7 +228,7 @@ export const MEMORY_PROVIDERS: Readonly<Record<MemoryProvider, MemoryProviderSpe
     // the server runs from its own venv.
     pip: ["hindsight-client==0.10.3"],
     // Never bundled, so checked out on every Hermes. Deliberately behind the
-    // catalog's pin (plugin 1.2.4 at v0.23.1): moving it moves the client and
+    // catalog's pin (plugin 2.0.0 at v1.0.6): moving it moves the client and
     // `MEMORY_SERVICES.hindsight.pin` with it, a follow-up of its own.
     plugin: {
       repo: "https://github.com/vectorize-io/hindsight",

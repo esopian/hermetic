@@ -8,7 +8,7 @@
  */
 export const BUILD_VERSIONS = {
   hermeticd: "0.8.3",
-  hermes: "0.23.1",
+  hermes: "1.0.6",
   /**
    * The upstream git tag that *is* `hermes` above — Hermes Agent ships no PyPI
    * release, so the box clones this ref and then asserts the checkout reports
@@ -16,7 +16,7 @@ export const BUILD_VERSIONS = {
    * move together; releases before it were tagged by date (`v2026.9.24` is
    * 0.21.5).
    */
-  hermes_ref: "v0.23.1",
+  hermes_ref: "v1.0.6",
   /**
    * The Chrome for Testing build every `browser: true` agent runs, headed, on
    * its X display (§7.3). Playwright's CDN publishes it per architecture;

@@ -1081,6 +1081,22 @@ export function createChatTurn(deps: ChatTurnDeps) {
             payload.response_transformed === true && statusText !== "error" && !failure;
           yield* emitPieces(seq, media.settle(transformed ? final : media.raw() + extension));
           if (streamed) yield* flushReasoning(seq);
+          // `unsaved` is a storage cause, not display text. Keep the streamed
+          // reply and surface the warning even when generation succeeded.
+          const unsaved = str(payload.unsaved);
+          const warning = str(payload.warning) || (unsaved ? "This reply was not saved." : null);
+          if (warning) {
+            yield* emit(seq, {
+              kind: "activity",
+              category: "notice",
+              key: unsaved ? "reply:unsaved" : "reply:warning",
+              role: "work",
+              state: "warning",
+              title: warning,
+              detail: null,
+              payload: { unsaved, warning },
+            });
+          }
           if (statusText === "error" || failure) {
             // Upstream's classified surface rides beside the error text
             // (`prompt_turn.py`), so a head can offer the recovery that fits.

@@ -30,7 +30,12 @@ import {
   restoreHermesHome,
   unfinishedRestores,
 } from "./hermes-backup.ts";
-import { HERMES_DOWNGRADE_PATH, HERMES_HOLD_PATH, HERMES_SWAP_PATH } from "./hermes-upgrade.ts";
+import {
+  HERMES_DOWNGRADE_PATH,
+  HERMES_HOLD_PATH,
+  HERMES_SWAP_PATH,
+  patchCompatible,
+} from "./hermes-upgrade.ts";
 
 /** Root's, 0600, beside the backups and outside the agent's home; not named `hermes-*`, so no backup scan reads it. */
 export const HOME_RECORD_PATH = `${HERMES_BACKUP_ROOT}/home-ref.json`;
@@ -104,9 +109,6 @@ export function refOrder(a: string, b: string): number | null {
   return null;
 }
 
-const series = (ref: string): string | null =>
-  hermesTagVersion(ref)?.split(".").slice(0, 2).join(".") ?? null;
-
 async function homeHasState(host: Host): Promise<boolean> {
   const home = await host.lstat(HERMES_HOME);
   if (home === null) return false;
@@ -119,7 +121,7 @@ async function homeHasState(host: Host): Promise<boolean> {
  * Before a box with no installed checkout installs `ref`: when `$HERMES_HOME`
  * already holds state, make sure the `ref` Hermes that is about to open it
  * finds either its own state or one saved first. Same ref: nothing. An older
- * one in the same major.minor: nothing, as for an in-place patch downgrade.
+ * one in the same 0.x minor: nothing, as for an in-place patch downgrade.
  * An older one otherwise: the backup taken when it was left is restored, and
  * a refusal (`HERMES_RESTORE_REFUSED`) installs nothing. Newer, unknown, or
  * no record: a validated backup (`HERMES_BACKUP_FAILED` installs nothing).
@@ -182,7 +184,9 @@ export async function guardFirstStart(
   if (last === ref) return;
   const order = last === null ? null : refOrder(ref, last);
   if (last !== null && order !== null && order < 0) {
-    if (series(ref) !== null && series(ref) === series(last)) {
+    const from = hermesTagVersion(last);
+    const to = hermesTagVersion(ref);
+    if (from && to && patchCompatible(from, to)) {
       say(`hermes ${last} to ${ref} is a patch-level downgrade; no state is restored`);
       return;
     }

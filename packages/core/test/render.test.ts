@@ -1064,11 +1064,11 @@ describe("the Hermes units follow the row's pin", () => {
     "/etc/systemd/system/hermes-dashboard.service",
     "/etc/systemd/system/hermes-gateway.service.d/hermetic.conf",
   ];
-  const at = (hermes_version: string) =>
+  const at = (hermes_version: string, provider: Provider = "bedrock") =>
     renderAgentConfig({
       name: "atlas",
       size: "medium",
-      provider: "bedrock",
+      provider,
       secrets_mode: "none",
       tailnet: "hermetic.ts.net",
       hermes_version,
@@ -1077,10 +1077,59 @@ describe("the Hermes units follow the row's pin", () => {
       region: "us-west-2",
     });
 
-  // Snapshotted before the 0.23 render changes landed: an old-pin box must not see a byte move.
-  test("a 0.21 row renders its units byte-for-byte as before", () => {
+  test("a held 0.21.5 row runs the legacy units with the Bedrock profile", () => {
     const out = at("0.21.5");
     for (const path of UNITS) expect(fileAt(out, path)).toMatchSnapshot(path);
+  });
+
+  test("multiplexed Bedrock bots select the instance role without a shared credential file", () => {
+    const path = "/etc/hermes/instance-profile";
+    for (const version of ["0.21.5", "0.22.0", "0.23.1", "1.0.6"]) {
+      const out = at(version);
+      expect(out.manifest.requires).toContain("bedrock-profile");
+      expect(fileAt(out, path)).toBe("[profile hermetic-instance]\nregion = us-west-2\n");
+      for (const unit of UNITS.slice(0, 2)) {
+        expect(fileAt(out, unit)).toContain(`Environment=AWS_CONFIG_FILE=${path}\n`);
+        expect(fileAt(out, unit)).toContain("Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null\n");
+        expect(fileAt(out, unit)).not.toContain("AWS_PROFILE=");
+      }
+    }
+    for (const out of [at("0.21.1"), at("1.0.6", "nous")]) {
+      expect(out.manifest.requires).not.toContain("bedrock-profile");
+      expect(pathsOf(out)).not.toContain(path);
+      expect(out.manifest.files.some((f) => f.content.includes("AWS_CONFIG_FILE="))).toBe(false);
+    }
+  });
+
+  test("only private-launch rows require a ticket broker; the gateway never inherits its token", () => {
+    for (const version of ["0.23.1", "1.0.0", "1.0.1", "1.0.6"]) {
+      const out = at(version);
+      const dashboard = fileAt(out, UNITS[0]!);
+      const gateway = fileAt(out, UNITS[1]!);
+      const managed = fileAt(out, "/etc/hermes/config.yaml");
+      const nginx = fileAt(out, "/etc/nginx/nginx.conf");
+      const firewall = fileAt(out, "/etc/hermetic/nftables.hermetic.nft");
+      const tickets = version === "1.0.1" || version === "1.0.6";
+      expect(out.manifest.requires?.includes("hermes-private-launch")).toBe(tickets);
+      expect(managed.includes("dashboard:\n  sessions: legacy")).toBe(version.startsWith("1."));
+      expect(managed.includes("allow_lazy_installs: false")).toBe(version.startsWith("1."));
+      expect(gateway).not.toContain("HERMES_DASHBOARD_SESSION_TOKEN");
+      expect(
+        dashboard.includes("HERMES_DASHBOARD_SESSION_TOKEN=file:/run/hermetic/dashboard.token"),
+      ).toBe(tickets);
+      expect(dashboard.includes("openssl rand -hex 32")).toBe(tickets);
+      expect(nginx.includes("proxy_pass http://unix:/run/hermetic/dashboard.sock;")).toBe(tickets);
+      expect(nginx.includes('if ($http_tailscale_user_login = "") { return 403; }')).toBe(tickets);
+      expect(firewall.includes("tcp dport 9120 meta skuid != 0 reject")).toBe(tickets);
+      if (tickets) {
+        const units = out.manifest.units;
+        const restarts = (path: string) =>
+          out.manifest.files.find((file) => file.path === path)?.restart_units;
+        expect(restarts("/etc/hermetic/nftables.hermetic.nft")).toContain("hermetic-nftables.service");
+        expect(restarts("/etc/nginx/nginx.conf")).toContain("nginx.service");
+        expect(units.indexOf("hermetic-nftables.service")).toBeLessThan(units.indexOf("nginx.service"));
+      }
+    }
   });
 
   /**

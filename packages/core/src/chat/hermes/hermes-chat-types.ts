@@ -85,6 +85,8 @@ export type ChatFetch = (input: RequestInfo | URL, init?: RequestInit) => Promis
 export interface HermesChatDeps {
   /** Injected. Tests pass a recorded double; nothing here ever touches the network. */
   fetch: ChatFetch;
+  /** Only for a single-box loopback client. Null falls back to dashboard discovery. */
+  localToken?: () => Promise<string | null>;
   /**
    * Injected WebSocket factory, for the same reason.
    *
@@ -259,9 +261,7 @@ export interface HermesChatClient {
    *
    * Every other method here uses the token as a means and never lets it out;
    * this one *is* the answer, because Hermes Desktop's "Remote Gateway" form
-   * asks the operator to paste it and has no way to discover it for itself —
-   * upstream's Electron shell scrapes `window.__HERMES_SESSION_TOKEN__` only
-   * from a backend it spawned locally.
+   * asks the operator to paste it.
    *
    * Always a fresh scrape, never the cache: the token dies with the dashboard
    * process, so handing back a remembered one would let `agent desktop` print a
@@ -496,7 +496,7 @@ export const DIRECT_DIAL_HEADERS: Record<string, string> = {
 export const CHAT_ERROR_CODES = {
   /** The box did not answer: off the tailnet, stopped, or no dashboard behind Serve. */
   UNREACHABLE: "CHAT_UNREACHABLE",
-  /** `GET /` answered, but with no `__HERMES_SESSION_TOKEN__` in it. */
+  /** The dashboard answered but did not supply a usable credential. */
   NO_TOKEN: "CHAT_NO_TOKEN",
   /** The box answered with something that is not the protocol this adapter speaks. */
   PROTOCOL: "CHAT_PROTOCOL",

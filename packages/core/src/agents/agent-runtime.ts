@@ -753,7 +753,6 @@ export function createAgentRuntime(deps: AgentRuntimeDeps) {
     isHandedOff,
     renderFor,
     assertRenderableHermes,
-    assertReleaseCanApply,
     assertCanApply,
     ensureConfig,
     assertSealed,

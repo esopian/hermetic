@@ -229,10 +229,8 @@ export const ERROR_CODES = [
    */
   "CHAT_UNREACHABLE",
   /**
-   * The dashboard answered, but its SPA HTML carried no session token to scrape
-   * (§7.4). Either the page shape moved on a `hermes_ref` bump or
-   * something other than Hermes is answering on that port. Never carries the
-   * HTML it failed to parse — that page is where the token would have been.
+   * No usable dashboard credential from the window-ticket exchange, the
+   * local token file or legacy SPA HTML (§7.4). Never carries response data.
    */
   "CHAT_NO_TOKEN",
   /**

@@ -918,7 +918,7 @@ describe("hermeticd apply — the four primitives (§6.4)", () => {
     expectNotRan(host, /^bws /);
   });
 
-  test("a rotation rewrites every block; a switch to Bedrock empties them (§8.3)", async () => {
+  test("a rotation rewrites every block; switching to legacy Bedrock clears them (§8.3)", async () => {
     host.seed(BOT_ENV, "TZ=UTC\n", "0600");
     await apply(makeManifest({ provider: "nous" }), { host, providerKey: "nous-FIXTURE-KEY" });
     expect(host.files.get(BOT_ENV)?.content).toBe(`${fenced("NOUS_API_KEY=nous-FIXTURE-KEY")}TZ=UTC\n`);
@@ -937,6 +937,22 @@ describe("hermeticd apply — the four primitives (§6.4)", () => {
     expect(host.files.get(HERMES_USER_ENV)?.content).toBe(fenced());
     expect(host.files.get(BOT_ENV)?.content).toBe(`${fenced()}TZ=UTC\n`);
     expect(result.changed).toContain(HERMES_USER_ENV);
+  });
+
+  test("a Bedrock rollout selects the rendered instance profile for every existing bot", async () => {
+    host.seed(BOT_ENV, "TZ=UTC\n", "0600");
+    const manifest = makeManifest({ provider: "bedrock" });
+    const path = "/etc/hermes/instance-profile";
+    manifest.files.push({
+      path,
+      mode: "0644",
+      content: "[profile hermetic-instance]\nregion = us-east-1\n",
+    });
+    await apply(manifest, { host });
+    expect(host.files.get(path)?.mode).toBe("0644");
+    const block = fenced("AWS_PROFILE=hermetic-instance", `AWS_CONFIG_FILE=${path}`);
+    expect(host.files.get(HERMES_USER_ENV)?.content).toBe(block);
+    expect(host.files.get(BOT_ENV)?.content).toBe(`${block}TZ=UTC\n`);
   });
 
   test("a keyed provider with bitwarden gets one block with both sources", async () => {

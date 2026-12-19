@@ -53,7 +53,6 @@ import {
   assertMemoryLlm,
   assertMemoryModel,
   assertMemorySized,
-  memoryCapabilities,
   memoryOf,
   resolveMemoryProvider,
 } from "./memory-binding.ts";
@@ -70,7 +69,7 @@ export function createCreateOp(deps: LifecycleDeps, release: ReleaseLookup) {
     appendEvent,
     assertFleetUnlocked,
     assertRenderableHermes,
-    assertReleaseCanApply,
+    assertCanApply,
     assertSealed,
     attachDeps,
     backend,
@@ -369,56 +368,11 @@ export function createCreateOp(deps: LifecycleDeps, release: ReleaseLookup) {
      * adoption decides its retag from the disk's tags as they are now.
      */
     const legacy = await backend.store.agents.get(name);
-    /**
-     * A memory provider the box cannot run is refused while nothing exists —
-     * before a legacy row is released or the name claimed: a size too small
-     * for its server, an agent vendor its model calls cannot use
-     * (`memory-binding.ts`). Only for a create that will claim the name
-     * afresh: a resume finishes the row that exists, with the memory *it*
-     * records.
-     */
-    if (legacy === null || legacy.status === "destroyed") {
-      const memoryProvider = memory?.provider ?? null;
-      assertMemorySized(memoryProvider, size, parsed.instance_type);
-      assertMemoryLlm(memoryProvider, provider);
-      // The row's `hermes.model` is `binding.model` (below), so it is the model
-      // every render of this agent hands the memory server.
-      assertMemoryModel(memoryProvider, provider, binding.model);
-      /**
-       * And a fleet whose published hermeticd cannot apply the provider is
-       * refused here too, rather than by `ensureConfig` after the name is
-       * claimed. The same question `ensureConfig` asks of the full rendered
-       * document, narrowed to the requirements this create's choice adds.
-       */
-      const requires = memoryCapabilities(memoryProvider);
-      if (requires.length > 0) await assertReleaseCanApply({ requires });
-    }
-    /** The predecessor's `incarnationEnd`, which this life must start after. */
-    let floor: string | null = null;
-    if (legacy?.status === "destroyed") {
-      await assertProfileUsable(bindingPorts, profile);
-      const released = await releaseLegacyRow(legacy, owner, who, opts.signal);
-      if (released) floor = incarnationEnd(released.tombstone);
-      for (const m of releaseNotices(name, released)) yield say("claim", 0.03, m, nowIso(), "warn");
-      if (adopted) adopted = await resolveAdopted(adopted.volume_id, name, fleet.fleet_id);
-    }
-    // No release of our own to date from — no legacy row, or somebody else
-    // released it first: the newest tombstone for the name is the predecessor.
-    if (floor === null) floor = await predecessorFloor(name);
-
-    /**
-     * The new incarnation is born now, after any legacy release above, and
-     * strictly after the predecessor's `incarnationEnd` — the two bound
-     * `history --since/--until` (§6.7), which are inclusive, and a shared
-     * boundary instant would blend two lives into one window. `at0` stays the
-     * validate event's.
-     */
-    const bornAt = strictlyAfter(nowIso(), floor);
-    let fresh: Agent = {
+    const candidate: Agent = {
       name,
       status: "creating",
       version: 0,
-      lock: { owner, expires: new Date(backend.clock.now().getTime() + LOCK_TTL_MS).toISOString() },
+      lock: null,
       size,
       instance_type: parsed.instance_type ?? SIZES[size].instance_type,
       region: config.region,
@@ -483,7 +437,38 @@ export function createCreateOp(deps: LifecycleDeps, release: ReleaseLookup) {
       last_heartbeat: null,
       health: null,
       metrics: null,
-      created_by: await actor(),
+      created_by: who,
+      created_at: at0,
+      updated_at: at0,
+    };
+
+    // A name can become free between reads. Check the candidate on the paths
+    // that actually release or claim it. A resume checks its existing row.
+    async function checkFresh(): Promise<void> {
+      const memoryProvider = memory?.provider ?? null;
+      assertMemorySized(memoryProvider, size, parsed.instance_type);
+      assertMemoryLlm(memoryProvider, provider);
+      assertMemoryModel(memoryProvider, provider, binding.model);
+      await assertCanApply(candidate, fleet);
+      // A profile can be disabled or its slot emptied after selection (§8.3).
+      await assertProfileUsable(bindingPorts, profile);
+    }
+    let floor: string | null = null;
+    if (legacy?.status === "destroyed") {
+      await checkFresh();
+      const released = await releaseLegacyRow(legacy, owner, who, opts.signal);
+      if (released) floor = incarnationEnd(released.tombstone);
+      for (const m of releaseNotices(name, released)) yield say("claim", 0.03, m, nowIso(), "warn");
+      if (adopted) adopted = await resolveAdopted(adopted.volume_id, name, fleet.fleet_id);
+    }
+    // Inclusive history windows must never blend two lives (§6.7). Start the
+    // lock and date the claim only after the predecessor has been released.
+    if (floor === null) floor = await predecessorFloor(name);
+    const bornAt = strictlyAfter(nowIso(), floor);
+    let fresh: Agent = {
+      ...candidate,
+      lock: { owner, expires: new Date(backend.clock.now().getTime() + LOCK_TTL_MS).toISOString() },
+      volume_gib: adopted?.size_gib ?? candidate.volume_gib,
       created_at: bornAt,
       updated_at: bornAt,
     };
@@ -511,6 +496,7 @@ export function createCreateOp(deps: LifecycleDeps, release: ReleaseLookup) {
        * so its warnings are yielded as they are above.
        */
       if (existing.status === "destroyed") {
+        await checkFresh();
         const released = await releaseLegacyRow(existing, owner, who, opts.signal);
         return {
           kind: "released",
@@ -541,18 +527,7 @@ export function createCreateOp(deps: LifecycleDeps, release: ReleaseLookup) {
     }
 
     async function claimFresh(): Promise<Claim> {
-      /**
-       * §8.3: the profile may not be bound to if the fleet has turned it off or
-       * emptied its slot — but only where a *new* agent is being made. There is
-       * no row here, so this is that case; a re-run against an existing
-       * `creating` row goes down the `resume` branch above and finishes the
-       * agent that exists, whatever the profile has done since.
-       *
-       * Asked here rather than beside `selectCreateProfile` on purpose: this is
-       * the last moment before the name is claimed, which makes it the reading
-       * that actually decides anything.
-       */
-      await assertProfileUsable(bindingPorts, profile);
+      await checkFresh();
       if (await backend.store.agents.putIfAbsent(fresh)) return { kind: "claimed" };
       // Someone claimed the name between the read and the put — that is the
       // race the conditional put exists to lose safely.
@@ -630,6 +605,7 @@ export function createCreateOp(deps: LifecycleDeps, release: ReleaseLookup) {
     } else {
       // A row an older build claimed may name another Hermes; its resume renders afresh.
       assertRenderableHermes(claim.agent);
+      await assertCanApply(claim.agent, fleet);
       yield say("resume", 0.05, `resuming an interrupted create of ${name}`, nowIso(), "warn");
       agent = await acquireLock(claim.agent, owner);
     }

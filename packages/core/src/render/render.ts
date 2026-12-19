@@ -25,6 +25,7 @@ import {
   PROVIDERS,
   SIZES,
   browserIdentities,
+  compareVersions,
   openvikingConfPath,
   requiredCapabilities,
   splitHermesSettings,
@@ -38,6 +39,7 @@ import {
   browserUnits,
 } from "./render-browser.ts";
 import { HermeticError } from "../errors.ts";
+import { BEDROCK_CONFIG, BEDROCK_PROFILE, HERMES_PRIVATE_LAUNCH } from "../shared/hermes.ts";
 import { archivePath, tarGz, type TarEntry } from "../release/tar.ts";
 import {
   AGENT_PROFILE_PATH,
@@ -63,6 +65,7 @@ import {
   gatewayDropIn,
   hermesUnit,
   hermeticdUnit,
+  needsBedrockProfile,
   providerKeyRef,
   secretsUnit,
 } from "./render-units.ts";
@@ -296,6 +299,7 @@ function canonical(value: unknown): string {
  * validates, and hash the result into `config_hash` (§6.2 step 5).
  */
 export function renderAgentConfig(input: RenderInput): RenderedAgentConfig {
+  const privateLaunch = compareVersions(input.hermes_version, HERMES_PRIVATE_LAUNCH) >= 0;
   const instance_type = input.instance_type ?? SIZES[input.size].instance_type;
   const serve = tailscaleServeConfig();
   /**
@@ -324,7 +328,12 @@ export function renderAgentConfig(input: RenderInput): RenderedAgentConfig {
   );
 
   const files: RenderedFile[] = [
-    { path: "/etc/hermetic/nftables.hermetic.nft", mode: "0644", content: nftablesRuleset() },
+    {
+      path: "/etc/hermetic/nftables.hermetic.nft",
+      mode: "0644",
+      content: nftablesRuleset(privateLaunch),
+      ...(privateLaunch ? { restart_units: ["hermetic-nftables.service"] } : {}),
+    },
     {
       path: "/etc/systemd/system/hermetic-nftables.service",
       mode: "0644",
@@ -392,7 +401,12 @@ export function renderAgentConfig(input: RenderInput): RenderedAgentConfig {
     { path: "/etc/systemd/system/hermeticd.service", mode: "0644", content: hermeticdUnit(input) },
     // Root-owned and world-readable: nginx reads it as root before dropping to
     // `www-data`, and it holds nothing secret (see `nginxConf`).
-    { path: "/etc/nginx/nginx.conf", mode: "0644", content: nginxConf() },
+    {
+      path: "/etc/nginx/nginx.conf",
+      mode: "0644",
+      content: nginxConf(privateLaunch),
+      ...(privateLaunch ? { restart_units: ["nginx.service"] } : {}),
+    },
     /**
      * `0440 root:root` is what sudo demands: it refuses any file in
      * `sudoers.d` that is group- or world-writable, and refuses the *whole*
@@ -415,9 +429,8 @@ export function renderAgentConfig(input: RenderInput): RenderedAgentConfig {
    * live by the time Serve is pointed at it.
    *
    * Unlike the others there is no rendered unit *file* for nginx — the Ubuntu
-   * package ships its own — so apply's "restart only what changed" rule cannot
-   * see a changed `nginx.conf`. That is what the `nginx -t` command below is
-   * for; the name here is what enables it at boot.
+   * package ships its own. Private launch declares the restart on nginx.conf
+   * itself, after the firewall and before the authenticated runtime gate.
    */
   const units = [
     "hermetic-nftables.service",
@@ -436,6 +449,18 @@ export function renderAgentConfig(input: RenderInput): RenderedAgentConfig {
    */
   files.push(...browserFiles(browsers, input.chrome_ref));
   units.unshift(...browserUnits(browsers));
+
+  if (needsBedrockProfile(input)) {
+    // Hermes refuses ambient credentials in a multiplexed process. The
+    // profile names the region only: botocore still obtains and rotates
+    // credentials from the instance role. Each bot selects it in its .env.
+    files.push({
+      path: BEDROCK_CONFIG,
+      mode: "0644",
+      content: `[profile ${BEDROCK_PROFILE}]\nregion = ${input.region}\n`,
+      restart_units: [HERMES_DASHBOARD_UNIT, HERMES_GATEWAY_UNIT],
+    });
+  }
 
   /**
    * A service memory provider's server and its configuration, ahead of the
@@ -496,16 +521,11 @@ export function renderAgentConfig(input: RenderInput): RenderedAgentConfig {
     ...seedCommands(input),
     // The agent's `.env` gets the CDP endpoint the way its config gets the seed.
     ...browserEnvSeedCommands(browsers),
-    /**
-     * The proxy's config is not a unit file, so apply's units phase will never
-     * restart nginx for it (it restarts only units whose own file changed).
-     * This is the manifest author's job, exactly as `apply.ts` says. `nginx -t`
-     * first so a config we got wrong fails the apply loudly instead of leaving
-     * a proxy that will not come back after the next reboot; `restart` rather
-     * than `reload` because it also *starts* nginx on a box where the units
-     * phase only enabled it.
-     */
-    "nginx -t && systemctl restart nginx.service",
+    // Legacy manifests activate nginx here. Private launch already restarted
+    // it on a change; still repair a stopped proxy on a no-diff apply.
+    privateLaunch
+      ? "nginx -t && systemctl start nginx.service"
+      : "nginx -t && systemctl restart nginx.service",
     ...serveCommands(serve),
   ];
 

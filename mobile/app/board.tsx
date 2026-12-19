@@ -6,8 +6,9 @@
  * (detail, comment, unblock), and "New task" files one. Each box is read
  * through its own dashboard (`readKanbanBoard`), again every 10 s while the
  * screen is in front. A box that stops answering keeps its last cards, marked
- * stale; one whose plugin is off says how to turn it on.
+ * stale; one whose plugin is off shows how to check its configuration.
  */
+import { KANBAN_DISABLED_HINT } from "@hermetic/core/shared";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { AppState, Pressable, RefreshControl, SectionList, TextInput, View } from "react-native";
@@ -19,7 +20,7 @@ import {
   boardSections,
   lensCounts,
 } from "../src/client/board-list.ts";
-import { type InstanceBoard, KANBAN_ENABLE_HINT, readKanbanBoard } from "../src/client/kanban.ts";
+import { type InstanceBoard, readKanbanBoard } from "../src/client/kanban.ts";
 import { KanbanSheet, Status } from "../src/chat/blocks/KanbanCard.tsx";
 import { chatTime } from "../src/chat/time.ts";
 import { useFleetContext } from "../src/fleet/FleetProvider.tsx";
@@ -219,7 +220,7 @@ export default function Board() {
                   </Text>
                   {b.state === "off" ? (
                     <Text mono variant="caption" tone="fg3">
-                      {KANBAN_ENABLE_HINT}
+                      {KANBAN_DISABLED_HINT}
                     </Text>
                   ) : null}
                 </View>

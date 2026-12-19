@@ -43,6 +43,9 @@ const ARTIFACTS_FINGERPRINT: Record<number, string> = {
   14: "8a2eec717d1da3e93d38d34c5ba395d6a221b74153419ae764f6d829d7da70f4",
   15: "e844ecc72e0a75de74311d828eb7075e73bfaaf55479bb78944ab34551be4e55",
   16: "503339976599aa7a4beaff2ff753519d40950c497e2a6c1bb36b8d8af96b7152",
+  17: "f5870101a04a9e03b797641dbd3fd77e6357e6cfa6e324ccf7ecbd54bcbacf86",
+  18: "e2664da68bd2a6fdac1945d7ed74429d6c548905471ee67faa58f617dbbfe6cd",
+  19: "f591e106d9eea481434037b9be02b75add563aa8c645c209d651e3b81bd35ff1",
 };
 
 function gitVisibleFingerprint(root: string): string {

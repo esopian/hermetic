@@ -80,9 +80,6 @@ export interface InstanceBoard {
   tasks: KanbanTask[];
 }
 
-/** The command that turns the bundled plugin on, run on the box (core's `KANBAN_ENABLE_HINT`). */
-export const KANBAN_ENABLE_HINT = "hermes plugins enable kanban";
-
 export async function readKanbanBoard(
   rest: KanbanRest,
   instance: string,

@@ -53,15 +53,50 @@ const CATALOG: Readonly<Record<string, Readonly<Record<string, CatalogEntry>>>> 
       version: "1.2.4",
     },
   },
+  "v1.0.6": {
+    holographic: {
+      repo: "https://github.com/itpartypattaya/hermes-plugin-holographic",
+      sha: "c059ef7376e8bddcd37cec529fe55fca4328f76d",
+      subdir: null,
+      version: "0.52.2",
+    },
+    openviking: {
+      repo: "https://github.com/volcengine/OpenViking",
+      sha: "69cfdc1d3f2d37791df9051e500a64a8beae72ee",
+      subdir: "examples/hermes-plugin",
+      version: "3.0.2",
+    },
+    honcho: {
+      repo: "https://github.com/plastic-labs/honcho",
+      sha: "0be37c2f0b4c4b1b9ee331914259e1ef90ef11c4",
+      subdir: "hermes-plugin-honcho",
+      version: "1.3.1",
+    },
+    hindsight: {
+      repo: "https://github.com/vectorize-io/hindsight",
+      sha: "0aca9f80ec87237756c445ac27bf9e5affdc67fe",
+      subdir: "hindsight-integrations/hermes",
+      version: "2.0.0",
+    },
+  },
 };
 
 /**
- * Pins deliberately not the catalog's, with the decision. hindsight (D6 of
- * the v0.23.1 adoption): stays on plugin 1.0.1 and `hindsight-client==0.10.3`
- * for this release; moving it moves the client and the server pin together.
+ * The daemon also serves held agents. Pin the exact exceptions so a daemon
+ * update cannot silently migrate their plugin code or service data.
  */
-const DIVERGES: Readonly<Record<string, string>> = {
-  hindsight: "D6: plugin 1.0.1 kept for the v0.23.1 adoption",
+const DIVERGES: Readonly<Record<string, CatalogEntry>> = {
+  // Keep the existing store, tool names and peer model through the Hermes swap.
+  holographic: CATALOG["v0.23.1"]!.holographic!,
+  openviking: CATALOG["v0.23.1"]!.openviking!,
+  honcho: CATALOG["v0.23.1"]!.honcho!,
+  // The plugin, client and server have to move together.
+  hindsight: {
+    repo: "https://github.com/vectorize-io/hindsight",
+    sha: "176f8c2de1369f569c489b831d143b78128b5535",
+    subdir: "hindsight-integrations/hermes",
+    version: "1.0.1",
+  },
 };
 
 const row = CATALOG[BUILD_VERSIONS.hermes_ref];
@@ -88,6 +123,7 @@ describe("memory plugin pins against the catalog at BUILD_VERSIONS.hermes_ref", 
         version: plugin.version,
       };
       if (name in DIVERGES) {
+        expect(pin).toEqual(DIVERGES[name]!);
         // A divergence that no longer diverges is a stale exception: drop it.
         expect(pin.sha).not.toBe(entry!.sha);
         expect(pin.repo).toBe(entry!.repo);

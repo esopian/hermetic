@@ -7,11 +7,16 @@
  * move is a rename. Kept until the swap settles (the gate passed, or the
  * backups were sealed with no gate pending), then deleted.
  */
-import { HERMES_INSTALL_DIR } from "@hermetic/core/shared";
+import {
+  HERMES_DASHBOARD_UNIT,
+  HERMES_INSTALL_DIR,
+  HERMES_LEGACY_DASHBOARD_UNIT,
+} from "@hermetic/core/shared";
 import { AgentdError } from "../errors.ts";
 import { STATE_DIR } from "../fleet.ts";
 import type { Host } from "../host.ts";
 import { must } from "../host.ts";
+import { HERMETIC_RENDERED_MARKER } from "./accounts.ts";
 
 export const HERMES_PREVIOUS_ROOT = `${STATE_DIR}/hermes-previous`;
 /** Headroom left on the root volume after the venv copy, as the backup leaves on the data volume. */
@@ -32,6 +37,12 @@ const KEPT = [
 
 /** Written once everything is moved: what the left install had, so a rollback knows what to delete. */
 const DONE = "set-aside.json";
+// The previous manifest is not always available. Keep the two root-owned
+// halves of sign-in together even when rollback has to start the units alone:
+// 0.21.5 would take a "file:..." environment value as a literal credential.
+const DASHBOARD = `/etc/systemd/system/${HERMES_DASHBOARD_UNIT}`;
+const LEGACY = `/etc/systemd/system/${HERMES_LEGACY_DASHBOARD_UNIT}`;
+const NGINX = "/etc/nginx/nginx.conf";
 
 const stashOf = (ref: string): string => `${HERMES_PREVIOUS_ROOT}/${encodeURIComponent(ref)}`;
 const parentOf = (path: string): string => path.slice(0, path.lastIndexOf("/"));
@@ -79,6 +90,11 @@ export async function setAsidePrevious(host: Host, ref: string, venv: boolean): 
   const stash = stashOf(ref);
   if ((await host.lstat(`${stash}/${DONE}`)) !== null) return;
   await host.mkdir(stash, "0700");
+  for (const path of [DASHBOARD, LEGACY, NGINX]) {
+    const content = await host.readFile(path);
+    if (path === LEGACY && !content?.includes(HERMETIC_RENDERED_MARKER)) continue;
+    if (content !== null) await host.writeFile(`${stash}/${path.split("/").at(-1)}`, content, "0600");
+  }
   const kept: string[] = [];
   for (const rel of KEPT) {
     const live = `${HERMES_INSTALL_DIR}/${rel}`;
@@ -104,6 +120,29 @@ export async function restorePrevious(host: Host, ref: string): Promise<boolean>
   const stash = stashOf(ref);
   if ((await host.lstat(stash)) === null) return false;
   const done = parseKept(await host.readFile(`${stash}/${DONE}`));
+  if (done !== null) {
+    // Reload even after a crash between writing the file and applying it.
+    const unit = await host.readFile(`${stash}/${HERMES_DASHBOARD_UNIT}`);
+    if (unit !== null) {
+      await host.writeFile(DASHBOARD, unit, "0644");
+      await must(host, ["systemctl", "daemon-reload"]);
+    } else {
+      const legacy = await host.readFile(`${stash}/${HERMES_LEGACY_DASHBOARD_UNIT}`);
+      if (legacy !== null) {
+        // The units phase retired this name. Undo the rename before the
+        // restored checkout starts, including on the next boot.
+        await host.writeFile(LEGACY, legacy, "0644");
+        await must(host, ["systemctl", "daemon-reload"]);
+        await must(host, ["systemctl", "enable", HERMES_LEGACY_DASHBOARD_UNIT]);
+      }
+    }
+    const nginx = await host.readFile(`${stash}/nginx.conf`);
+    if (nginx !== null) {
+      await host.writeFile(NGINX, nginx, "0644");
+      await must(host, ["nginx", "-t"]);
+      await must(host, ["systemctl", "restart", "nginx.service"]);
+    }
+  }
   let venv = false;
   for (const rel of KEPT) {
     const live = `${HERMES_INSTALL_DIR}/${rel}`;

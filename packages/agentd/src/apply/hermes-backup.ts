@@ -5,7 +5,10 @@
  * Upstream takes no backup when a new Hermes migrates its stores, and the
  * migration is not reversible, so hermeticd copies the state itself while the
  * units are stopped: every SQLite file with its sidecars, wherever it is, plus
- * the small config and scheduling files a rollback needs to be coherent. The
+ * the small config and scheduling files, and the per-plugin state, that a
+ * rollback needs to be coherent with them. Hermes' own copies of that state —
+ * its backups, its snapshots and a retired-WAL capture — are left where they
+ * are, neither copied nor moved aside, since each one already is a copy. The
  * copy is root's, 0700, outside the agent's home, verified file by file and
  * published by one rename. A downgrade moves the current state aside (nothing
  * is deleted) and puts the copy back.
@@ -41,12 +44,43 @@ const SIDECARS = ["-wal", "-shm", "-journal"] as const;
 /** Rebuildable trees, at the home root and in every profile. */
 const REBUILDABLE = /^(?:profiles\/[^/]+\/)?(?:installs|lazy-packages|cache|logs)$/;
 /**
+ * Hermes' own copies of its state, at the home root and in every profile:
+ * `backups/` (the archives and pre-update copies `hermes backup` writes) and
+ * `state-snapshots/` (what `/backup snapshot` and the updater's safety net
+ * write). Each holds whole databases, so copying them would multiply this
+ * backup by the state they already copy, and upstream leaves them out of its
+ * own backups for the same reason. Left where they are, a restore neither
+ * copies them back nor moves them aside, so they stay where the operator and
+ * Hermes' own snapshot restore look for them.
+ */
+const OWN_COPIES = /^(?:profiles\/[^/]+\/)?(?:backups|state-snapshots)$/;
+/**
+ * One copy of a database, beside it, by entry name at any depth: the desktop
+ * updater's emergency copy and what its guard replaced, and a retired-WAL
+ * capture (`<db>.retired-wal-<time>-<pid>/`, the retired sidecars with the
+ * image they belong to and a `manifest.json` describing them). The capture is
+ * an operator-recovery artifact that moves as a unit or not at all — half of
+ * one, which is all a header walk would take, is worse than none.
+ */
+const OWN_COPY_NAME = /^(?:state\.db\.(?:pre-update-emergency-|replaced-)|.+\.retired-wal-)/;
+/**
  * Paths kept whatever they hold, besides the SQLite files. `sessions/` holds
  * the gateway's `sessions.json`, a mirror of `state.db`'s routing table, so it
- * goes back with the `state.db` it mirrors.
+ * goes back with the `state.db` it mirrors. `plugin-data/` holds one directory
+ * per plugin — a legacy plugin's id, or a portable one's
+ * `agent-plugin-<slug>-<digest>` namespace — whose `state.json`, idle-task
+ * records and `data.db` are one plugin's state and have to travel together;
+ * it is the active profile's, so the default profile's is at the root and a
+ * named profile's is under that profile.
+ *
+ * A root is copied whole and moved aside whole, so nothing inside one is ever
+ * skipped by the rules above except a copy of a database beside a database
+ * (a retired-WAL capture next to `cron/executions.db`, say), which describes
+ * the state being rolled back and belongs with it in the `post-…` directory.
  */
 const FIXED_ROOTS =
-  /^(?:cron|config\.yaml|gateway_state\.json|memories|sessions|profiles\/[^/]+\/(?:profile\.yaml|config\.yaml|cron|memories|sessions))$/;
+  /^(?:cron|config\.yaml|gateway_state\.json|memories|sessions|plugin-data|profiles\/[^/]+\/(?:profile\.yaml|config\.yaml|cron|memories|sessions|plugin-data))$/;
+const PLUGIN_DATA = /^(?:profiles\/[^/]+\/)?plugin-data$/;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]*$/;
 const BACKUP_NAME = /^hermes-(.+)-(\d{8}T\d{6}Z(?:\.\d+)?)$/;
 const STAGING_PREFIX = ".staging-";
@@ -76,6 +110,8 @@ interface FileEntry extends DirEntry {
 
 interface Manifest {
   readonly format: 1;
+  /** Older copies kept only plugin databases, so absence there says nothing about JSON state. */
+  readonly plugin_data?: true;
   readonly from_version: string;
   readonly hermes_home: string;
   readonly created_at: string;
@@ -230,6 +266,11 @@ export async function restoreHermesHome(
     // A stale `-wal` beside a restored older database would be replayed into it.
     const now = await cover(host, hermesHome);
     const candidates = new Set([...manifest.roots, ...now.databases]);
+    // A new plugin may have created its first state after the backup. Its
+    // JSON must move with its database even when the old home had neither.
+    if (manifest.plugin_data === true) {
+      for (const root of now.roots) if (PLUGIN_DATA.test(root)) candidates.add(root);
+    }
     for (const db of [...manifest.databases, ...now.databases]) {
       for (const suffix of SIDECARS) candidates.add(db + suffix);
     }
@@ -494,7 +535,7 @@ async function walk(
 ): Promise<void> {
   for (const name of await host.readdir(rel === "" ? home : `${home}/${rel}`)) {
     const child = rel === "" ? name : `${rel}/${name}`;
-    if (REBUILDABLE.test(child)) continue;
+    if (REBUILDABLE.test(child) || OWN_COPIES.test(child) || OWN_COPY_NAME.test(name)) continue;
     const stat = await host.lstat(`${home}/${child}`);
     if (stat === null || stat.isSymlink) continue;
     if (stat.isDirectory) {
@@ -550,6 +591,7 @@ async function copyOut(
   }
   const manifest: Manifest = {
     format: 1,
+    plugin_data: true,
     from_version: fromVersion,
     hermes_home: home,
     created_at: host.now().toISOString(),

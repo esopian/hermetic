@@ -31,6 +31,8 @@ export const HERMES_INTERNAL_EVENTS: readonly string[] = Object.freeze([
   "pet.changed",
   "cron.changed",
   "sessions.changed",
+  "groups.changed",
+  "model_catalog.changed",
   "platforms.changed",
   "pairing.changed",
   // Hermes v0.23.1 change-watcher additions (`tui_gateway/change_watcher.py:386-390`):

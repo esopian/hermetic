@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_PROVIDER_KEY_SLOT } from "../shared/box.ts";
+import { BEDROCK_CONFIG, HERMES_PRIVATE_LAUNCH } from "../shared/hermes.ts";
 import {
   MEMORY_HONCHO_CAPABILITY,
   MEMORY_PRISM_CAPABILITY,
@@ -335,6 +336,9 @@ export const AGENT_CONFIG_CAPABILITIES = {
    * refuses it.
    */
   "hermes-0.22-install": "stop, back up and swap Hermes 0.22+ with a validated pre-upgrade copy",
+  "hermes-private-launch": "broker one-use tickets for the Hermes 1.0.1+ dashboard",
+  "bedrock-profile": "select the instance role in every bot's managed environment",
+  "hindsight-recall": "let the pinned Hindsight plugin recall facts before consolidation",
 } as const;
 export type AgentCapability = keyof typeof AGENT_CONFIG_CAPABILITIES;
 
@@ -350,7 +354,7 @@ export const AGENT_CAPABILITY_LIST = Object.keys(AGENT_CONFIG_CAPABILITIES) as A
  */
 export function requiredCapabilities(manifest: {
   units: readonly string[];
-  files: readonly { restart_units?: readonly string[] | undefined }[];
+  files: readonly Pick<RenderedFile, "path" | "content" | "restart_units">[];
   provider_key_ref?: string | undefined;
   browsers?: readonly BrowserIdentity[] | undefined;
   memory?: { provider: string; pin?: string | undefined } | undefined;
@@ -364,6 +368,9 @@ export function requiredCapabilities(manifest: {
     compareVersions(manifest.hermes_version, "0.22.0") >= 0
   ) {
     out.push("hermes-0.22-install");
+    if (compareVersions(manifest.hermes_version, HERMES_PRIVATE_LAUNCH) >= 0) {
+      out.push("hermes-private-launch");
+    }
   }
   if (manifest.units.some((u) => /^hermes-gateway.*\.service$/.test(u))) out.push("gateway-unit");
   if (manifest.files.some((f) => (f.restart_units?.length ?? 0) > 0)) out.push("restart-units");
@@ -373,6 +380,7 @@ export function requiredCapabilities(manifest: {
    * this function's only caller, so every document it sees depends on it.
    */
   out.push("managed-env");
+  if (manifest.files.some((f) => f.path === BEDROCK_CONFIG)) out.push("bedrock-profile");
   /*
    * Still derived from the document rather than asserted, even though every
    * manifest this build renders names a browser. The input is what makes it
@@ -401,5 +409,10 @@ export function requiredCapabilities(manifest: {
   if (manifest.memory?.pin !== undefined) out.push(MEMORY_SERVICE_CAPABILITY);
   if (manifest.memory?.provider === "honcho") out.push(MEMORY_HONCHO_CAPABILITY);
   if (manifest.memory?.provider === "prism") out.push(MEMORY_PRISM_CAPABILITY);
+  if (
+    manifest.memory?.provider === "hindsight" &&
+    manifest.files.some((f) => f.content.includes("Environment=HERMETIC_HINDSIGHT_RECALL_TYPES="))
+  )
+    out.push("hindsight-recall");
   return out;
 }

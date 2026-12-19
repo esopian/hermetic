@@ -121,7 +121,7 @@ test("the screen lists each group's cards and says why a box has no board", asyn
   expect(screen.getByText("Rotate keys")).toBeTruthy();
   expect(screen.queryByText("Old chore")).toBeNull();
   expect(screen.getByText(/kanban plugin is off on kestrel/)).toBeTruthy();
-  expect(screen.getByText("hermes plugins enable kanban")).toBeTruthy();
+  expect(screen.getByText("hermes config get plugins.disabled")).toBeTruthy();
 
   await fireEvent.press(screen.getByLabelText("4 all"));
   await act(flush);

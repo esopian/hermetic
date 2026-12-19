@@ -318,6 +318,9 @@ function memoryPluginEnv(id: MemoryServiceProvider, loopback: string): string[] 
         "Environment=HINDSIGHT_MODE=local_external",
         `Environment=HINDSIGHT_API_URL=${loopback}`,
         "Environment=HINDSIGHT_BANK_ID=hermes",
+        // The managed 1.0.1 plugin reads this only in its environment fallback.
+        // Raw facts remain visible if consolidation is delayed or fails.
+        "Environment=HERMETIC_HINDSIGHT_RECALL_TYPES=observation,world,experience",
         "Environment=HINDSIGHT_BUDGET=mid",
         "Environment=HINDSIGHT_TIMEOUT=120",
       ];

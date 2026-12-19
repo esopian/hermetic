@@ -125,6 +125,9 @@ export const MANAGED_ENV_END = "# <<< hermetic managed <<<";
  * is the one that failed a fresh box's bootstrap (`ensureHermesRevision`).
  */
 export const HERMES_MANAGED_DIR = "/etc/hermes";
+/** An explicit, credential-free Bedrock identity for multiplexed Hermes profiles. */
+export const BEDROCK_PROFILE = "hermetic-instance";
+export const BEDROCK_CONFIG = `${HERMES_MANAGED_DIR}/instance-profile`;
 /**
  * Hermes's managed scope: its keys override the same keys in
  * `HERMES_USER_CONFIG` and `hermes config set` refuses them.
@@ -389,6 +392,10 @@ export const HERMES_LEGACY_DASHBOARD_UNIT = "hermes.service";
  */
 export const HERMES_DASHBOARD_PORT = 9119;
 export const HERMES_PROXY_PORT = 9120;
+/** v1.0.1 stopped publishing a browser credential in the dashboard HTML. */
+export const HERMES_PRIVATE_LAUNCH = "1.0.1";
+export const HERMES_DASHBOARD_TOKEN = "/run/hermetic/dashboard.token";
+export const HERMES_LAUNCH_SOCKET = "/run/hermetic/dashboard.sock";
 /**
  * hermetic's half of the gateway unit. A drop-in rather than a rendered unit,
  * because the file above belongs to upstream: this is how the fleet's tmpfs

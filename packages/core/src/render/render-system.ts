@@ -14,6 +14,7 @@ import {
   HERMES_USER_PREFIX,
 } from "../schema/index.ts";
 import { BROWSER_PACKAGES } from "./render-browser.ts";
+import { HERMES_LAUNCH_SOCKET } from "../shared/hermes.ts";
 import type { RenderInput } from "./render.ts";
 
 /**
@@ -115,7 +116,7 @@ export function packages(input: RenderInput): string[] {
  * group already blocks inbound; this is the instance-level layer so the box is
  * sealed even if it were ever placed in the wrong subnet.
  */
-export function nftablesRuleset(): string {
+export function nftablesRuleset(privateLaunch: boolean): string {
   return [
     "#!/usr/sbin/nft -f",
     "# Rendered by hermetic. Do not edit on the instance; edits are reverted on the next apply.",
@@ -136,6 +137,11 @@ export function nftablesRuleset(): string {
     "  }",
     "  chain output {",
     "    type filter hook output priority filter; policy accept;",
+    // Only tailscaled (root) may vouch for a login on the Serve hop. An
+    // unprivileged process on the box could otherwise forge its headers.
+    ...(privateLaunch
+      ? [`    ip daddr 127.0.0.1 tcp dport ${HERMES_PROXY_PORT} meta skuid != 0 reject`]
+      : []),
     "  }",
     "}",
     "",
@@ -210,7 +216,7 @@ export function hermeticNftablesUnit(): string {
  * because Hermes streams tokens — a buffer would turn a live transcript into a
  * batch delivery.
  */
-export function nginxConf(): string {
+export function nginxConf(privateLaunch: boolean): string {
   return [
     "# Rendered by hermetic. Final file, no templating.",
     "user www-data;",
@@ -222,10 +228,59 @@ export function nginxConf(): string {
     "  server_tokens off;",
     "  access_log off;",
     "  map $http_upgrade $connection_upgrade { default upgrade; '' close; }",
+    ...(privateLaunch
+      ? [
+          // Native clients request a ticket. Browsers take the same handoff
+          // once. Consume the short-lived loop guard when the SPA returns;
+          // a bookmark or reload after token rotation gets a fresh launch.
+          // The upstream launch page always lands at /. Return a deep link
+          // to its original SPA route, never a scheme, authority or API URL.
+          '  map "$request_method:$uri:$cookie_hermetic_open:$http_accept" $hermetic_return {',
+          '    default "";',
+          "    ~^GET:/:(/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*/?):.*text/html $1;",
+          "  }",
+          '  map "$request_method:$uri:$http_x_hermetic_launch:$cookie_hermetic_open:$http_accept" $hermetic_launch {',
+          "    default 0;",
+          "    ~^GET:/:1: 1;",
+          "    ~^GET:/(?!api/|webapp/|auth/|assets/)[a-zA-Z0-9_/-]*:::.*text/html 1;",
+          "  }",
+          '  map "$uri:$cookie_hermetic_open" $hermetic_clear {',
+          '    default "";',
+          '    ~^(/[^:]*):\\1$ "hermetic_open=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax";',
+          "  }",
+        ]
+      : []),
     "  server {",
     `    listen 127.0.0.1:${String(HERMES_PROXY_PORT)};`,
     "    client_max_body_size 512m;",
+    ...(privateLaunch
+      ? [
+          "    error_page 418 = @hermetic_launch;",
+          "    location @hermetic_launch {",
+          '      if ($http_tailscale_user_login = "") { return 403; }',
+          "      absolute_redirect off;",
+          "      proxy_redirect off;",
+          "      proxy_pass_request_headers off;",
+          "      proxy_pass_request_body off;",
+          '      proxy_set_header Content-Length "";',
+          "      proxy_set_header Host localhost;",
+          "      proxy_set_header X-Hermetic-Launch $http_x_hermetic_launch;",
+          `      proxy_pass http://unix:${HERMES_LAUNCH_SOCKET};`,
+          "    }",
+        ]
+      : []),
     "    location / {",
+    ...(privateLaunch
+      ? [
+          "      absolute_redirect off;",
+          "      if ($hermetic_return) { return 302 $hermetic_return$is_args$args; }",
+          "      if ($hermetic_launch) { return 418; }",
+          "      add_header Set-Cookie $hermetic_clear always;",
+          // The ticket exchange checks its actual loopback scheme and origin.
+          "      proxy_set_header X-Forwarded-Proto http;",
+          '      proxy_set_header X-Forwarded-Prefix "";',
+        ]
+      : []),
     `      proxy_pass http://127.0.0.1:${String(HERMES_DASHBOARD_PORT)};`,
     "      proxy_http_version 1.1;",
     `      proxy_set_header Host 127.0.0.1:${String(HERMES_DASHBOARD_PORT)};`,

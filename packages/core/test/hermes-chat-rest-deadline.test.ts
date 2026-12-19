@@ -80,6 +80,38 @@ describe("a dashboard read that never answers", () => {
     expect(read.error).toMatchObject(UNREACHABLE);
   });
 
+  test("ticket redemption gets only the time left after the launch request", async () => {
+    let exchange: AbortSignal | null | undefined;
+    const conn = connection((_input, init) => {
+      if (init?.method === "POST") {
+        exchange = init.signal;
+        return never();
+      }
+      return new Promise((resolve) => {
+        setTimeout(
+          () =>
+            resolve(
+              Response.json(
+                { ticket: "FIXTURE-".padEnd(43, "_") },
+                {
+                  headers: { "Content-Type": "application/vnd.hermetic.ticket+json" },
+                },
+              ),
+            ),
+          REST_READ_MS - 100,
+        );
+      });
+    });
+    const read = track(conn.token(BOX, undefined));
+    jest.advanceTimersByTime(REST_READ_MS - 100);
+    await flush();
+    expect(exchange?.aborted).toBe(false);
+    jest.advanceTimersByTime(100);
+    await flush();
+    expect(exchange?.aborted).toBe(true);
+    expect(read.error).toMatchObject(UNREACHABLE);
+  });
+
   test("a Bot Mode GET ends in CHAT_UNREACHABLE; a write is left to finish", async () => {
     const peer = createChatPeer({
       connection: connection((input, init) =>

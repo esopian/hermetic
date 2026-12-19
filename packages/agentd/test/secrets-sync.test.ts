@@ -17,6 +17,7 @@ import {
 import type { AgentConfig } from "@hermetic/core/schema";
 import { spliceManagedBlock, writeManagedEnv } from "../src/apply/secrets.ts";
 import { MANIFEST_PATH } from "../src/manifest.ts";
+import { APPLY_LOCK_PATH, takeInstallLock } from "../src/install-lock.ts";
 import { listBotHomes, makeSecretsSyncer, resolveAndSync, syncSecrets } from "../src/secrets-sync.ts";
 import { FakeHost } from "./fake-host.ts";
 import { makeManifest } from "./fixtures.ts";
@@ -69,7 +70,7 @@ describe("writeManagedEnv", () => {
     expect(host.files.get(HERMES_USER_ENV)?.content).toBe(`${before}${fenced(KEY)}${after}`);
   });
 
-  test("Bedrock's empty line list leaves an empty fence", () => {
+  test("an empty line list leaves an empty fence", () => {
     expect(spliceManagedBlock(fenced(KEY), [])).toBe(fenced());
     expect(spliceManagedBlock("", [])).toBe(fenced());
   });
@@ -153,6 +154,40 @@ describe("syncSecrets", () => {
 });
 
 describe("resolveAndSync", () => {
+  test("Bedrock scopes the role to existing and new bots, then drops it on a provider switch", async () => {
+    const host = box();
+    const { aws, calls } = slots({ version: 1, value: "FIXTURE-key" });
+    const deps = { host, aws, paramPrefix: "/hermes/x" };
+    const old = makeManifest({ provider: "bedrock" });
+    const path = "/etc/hermes/instance-profile";
+    const existing = `${bot("alpha")}/.env`;
+    const fresh = `${bot("beta")}/.env`;
+    host.seed(existing, "TZ=UTC\n", "0600");
+    await resolveAndSync({ ...deps, manifest: old });
+    expect(host.files.get(existing)?.content).toBe(`${fenced()}TZ=UTC\n`);
+    const manifest = {
+      ...old,
+      files: [
+        ...old.files,
+        { path, mode: "0644", content: "[profile hermetic-instance]\nregion = us-east-1\n" },
+      ],
+    };
+    await resolveAndSync({ ...deps, manifest });
+    host.seed(fresh, "# new\n", "0600");
+    const repeat = await resolveAndSync({ ...deps, manifest });
+    expect(repeat.changed).toEqual([fresh]);
+    const profile = fenced("AWS_PROFILE=hermetic-instance", `AWS_CONFIG_FILE=${path}`);
+    expect(host.files.get(HERMES_USER_ENV)?.content).toBe(profile);
+    expect(host.files.get(existing)?.content).toBe(`${profile}TZ=UTC\n`);
+    expect(host.files.get(fresh)?.content).toBe(`${profile}# new\n`);
+    expect(calls).toEqual({ value: 0, version: 0 });
+    await resolveAndSync({ ...deps, manifest: makeManifest({ provider: "nous" }) });
+    for (const file of [HERMES_USER_ENV, existing, fresh]) {
+      expect(host.files.get(file)?.content).not.toContain("AWS_");
+      expect(host.files.get(file)?.content).toContain(KEY);
+    }
+  });
+
   const hindsight = (): AgentConfig => ({
     ...makeManifest({
       provider: "nous",
@@ -222,6 +257,31 @@ describe("the daemon's syncer", () => {
     await r.host.remove(MANIFEST_PATH);
     await r.syncer.tick();
     expect(r.calls).toEqual({ version: 0, value: 0 });
+  });
+
+  test("a concurrent sync cannot undo a rollout before its manifest is committed", async () => {
+    const { host, syncer } = syncerRig();
+    const old = makeManifest({ provider: "bedrock" });
+    host.seed(MANIFEST_PATH, JSON.stringify(old));
+    await syncer.tick();
+    const next = makeManifest({ provider: "bedrock" });
+    next.files.push({
+      path: "/etc/hermes/instance-profile",
+      mode: "0644",
+      content: "[profile hermetic-instance]\nregion = us-east-1\n",
+    });
+    const lock = await takeInstallLock(host, "apply", { path: APPLY_LOCK_PATH });
+    expect(lock).not.toBeNull();
+    await syncSecrets({ host, manifest: next });
+    const newBot = `${bot("scout")}/.env`;
+    host.seed(newBot, "", "0600");
+    await expect(syncer.sync()).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(host.files.get(HERMES_USER_ENV)?.content).toContain("AWS_PROFILE=hermetic-instance");
+    host.seed(MANIFEST_PATH, JSON.stringify(next));
+    await lock!.release();
+    // The refused sync owes a retry even though both versions are keyless.
+    await syncer.tick();
+    expect(host.files.get(newBot)?.content).toContain("AWS_PROFILE=hermetic-instance");
   });
 
   test("a bot directory that appears is keyed at the next poll", async () => {

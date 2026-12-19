@@ -118,6 +118,9 @@ export function createRecreateOp(deps: LifecycleDeps, shared: { release: Release
           pollMs: CONVERGE_POLL_MS,
         }).reconcileRolledBack(agent, await actor())
       ).agent;
+      // Reject a replacement the published daemon cannot run while the old
+      // instance still serves traffic. Include the binding the new boot takes.
+      await assertCanApply(pendingApplied(agent), fleet);
     } catch (e) {
       await releaseLock(agent).catch(() => undefined);
       throw e;

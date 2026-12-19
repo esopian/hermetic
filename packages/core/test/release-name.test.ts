@@ -378,6 +378,27 @@ describe("a legacy destroyed row", () => {
     expect(backend.volumes.get(volumeOf(row))!.agent).toBe("atlas");
   });
 
+  test("an unusable profile preserves a legacy row that appears at claim time", async () => {
+    const { backend, hermetic, row } = await created("atlas");
+    makeLegacy(backend, row);
+    const get = backend.store.agents.get;
+    let first = true;
+    backend.store.agents.get = async (name) => {
+      if (first && name === "atlas") {
+        first = false;
+        return null;
+      }
+      return get(name);
+    };
+    await expect(
+      drain(hermetic.agents.create({ name: "atlas", provider_profile: "nous-lab" })),
+    ).rejects.toMatchObject({ code: "VALIDATION" });
+    expect(first).toBe(false);
+    expect((await get("atlas"))?.status).toBe("destroyed");
+    expect(await backend.store.events.queryTombstones({ name: "atlas" })).toEqual([]);
+    expect(backend.volumes.get(volumeOf(row))!.agent).toBe("atlas");
+  });
+
   test("the new life's created_at follows the old life's destroyed_at", async () => {
     const { backend, hermetic, row } = await created("atlas");
     makeLegacy(backend, row);

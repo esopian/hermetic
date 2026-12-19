@@ -12,6 +12,7 @@ import {
   HERMES_BACKUP_ROOT,
   backupHermesHome,
   restoreHermesHome,
+  sealBackups,
   unfinishedRestores,
 } from "../src/apply/hermes-backup.ts";
 import { AgentdError } from "../src/errors.ts";
@@ -465,6 +466,405 @@ describe("restoreHermesHome", () => {
     expect(error.message).toContain(post);
     expect(await host.readBytes(`${post}/home/state.db`)).toEqual(sqlite("schema 33"));
     expect(await host.readFile(`${post}/restore.json`)).toBeNull();
+  });
+});
+
+/**
+ * The home Hermes 1.0.6 keeps, against the rules written for 0.23.1: the new
+ * stores, one plugin's state, the copies of the state Hermes makes itself, and
+ * what a user's own symlinks and modes do to a restore.
+ */
+describe("the Hermes 1.0.6 home", () => {
+  /**
+   * One directory per plugin, under the active profile's home: a legacy plugin
+   * is named by its id, a portable one by its `agent-plugin-<slug>-<digest>`
+   * namespace, and the default profile's are at the root while a named
+   * profile's are under that profile.
+   */
+  const PLUGINS: Record<string, Uint8Array> = {
+    "plugin-data/hermes-achievements/state.json": text('{"cursor":{"page":2}}'),
+    "plugin-data/hermes-achievements/.state.json.lock": text("lock"),
+    "plugin-data/hermes-achievements/idle-tasks/weekly.json": text('{"paused":false}'),
+    "plugin-data/hermes-achievements/data.db": sqlite("achievements"),
+    "plugin-data/hermes-achievements/data.db-wal": text("achievements wal"),
+    "plugin-data/agent-plugin-board-1a2b3c4d/state.json": text('{"cursor":{"page":7}}'),
+    "plugin-data/agent-plugin-board-1a2b3c4d/notes.md": text("not a database"),
+    "profiles/alpha/plugin-data/agent-plugin-board-1a2b3c4d/state.json": text('{"page":9}'),
+    "profiles/alpha/plugin-data/hermes-achievements/data.db": sqlite("alpha achievements"),
+  };
+
+  /**
+   * Hermes' own copies of its state: its backups and snapshots, the desktop
+   * updater's emergency copy and what its guard replaced, and a retired-WAL
+   * capture, which is an image, its sidecars and the `manifest.json` that
+   * describes them.
+   */
+  const SELF_COPIES: Record<string, Uint8Array> = {
+    "backups/2026-09-01T06-00-00-pre-update/state.db": sqlite("yesterday"),
+    "backups/hermes-backup-20260901.zip": text("PK\u0003\u0004 not a database"),
+    "state-snapshots/2026-09-01T06-00-00/state.db": sqlite("snapshot"),
+    "state-snapshots/2026-09-01T06-00-00/state.db-wal": text("snapshot wal"),
+    "state.db.pre-update-emergency-20260901T060000.bak": sqlite("emergency"),
+    "state.db.replaced-20260901T060000": sqlite("replaced by the update guard"),
+    "state.db.retired-wal-20260901-060000-4242/manifest.json": text('{"version":1}'),
+    "state.db.retired-wal-20260901-060000-4242/state.db": sqlite("retired image"),
+    "state.db.retired-wal-20260901-060000-4242/state.db-wal": text("retired wal"),
+    "profiles/alpha/state-snapshots/2026-09-01T06-00-00/state.db": sqlite("alpha snapshot"),
+    "profiles/alpha/backups/2026-09-01T06-00-00-pre-update/state.db": sqlite("alpha yesterday"),
+  };
+
+  /** Where a backup or a `post-…` directory keeps its copy of `rel`. */
+  const copyOf = (dir: string, rel: string): string => `${dir}/home/${rel}`;
+
+  const copiedUnder = (dir: string): string[] =>
+    [...host.files.keys()]
+      .filter((p) => p.startsWith(`${dir}/home/`))
+      .map((p) => p.slice(`${dir}/home/`.length))
+      .sort();
+
+  const seedAll = (files: Record<string, Uint8Array>): void => {
+    for (const [rel, bytes] of Object.entries(files)) put(host, rel, bytes);
+  };
+
+  test("covers one plugin's state whole — legacy and portable, db and not, root and profile", async () => {
+    seedAll(PLUGINS);
+    const result = await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+
+    for (const [rel, bytes] of Object.entries(PLUGINS)) {
+      expect([rel, await host.readBytes(copyOf(result.dir, rel))]).toEqual([rel, bytes]);
+    }
+    const manifest = JSON.parse((await host.readFile(`${result.dir}/manifest.json`)) as string);
+    // One root per home, not one per plugin: the tree moves as a unit.
+    expect(manifest.roots).toEqual(
+      expect.arrayContaining(["plugin-data", "profiles/alpha/plugin-data"]),
+    );
+    expect(manifest.roots).not.toContain("plugin-data/hermes-achievements/data.db");
+    expect(manifest.databases).toEqual(
+      expect.arrayContaining([
+        "plugin-data/hermes-achievements/data.db",
+        "profiles/alpha/plugin-data/hermes-achievements/data.db",
+      ]),
+    );
+  });
+
+  test("a rollback puts a plugin's json state back beside the database it belongs with", async () => {
+    seedAll(PLUGINS);
+    await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+
+    // The newer plugin moved its cursor on and added a task; the db moved with it.
+    put(host, "plugin-data/hermes-achievements/state.json", text('{"cursor":{"page":40}}'));
+    put(host, "plugin-data/hermes-achievements/data.db", sqlite("achievements, migrated"));
+    put(host, "plugin-data/hermes-achievements/idle-tasks/daily.json", text('{"paused":true}'));
+    host.advance(3_600_000);
+
+    const { movedAside } = await restoreHermesHome(host, {
+      hermesHome: HOME,
+      toVersion: FROM,
+      leftVersion: TO,
+    });
+    for (const [rel, bytes] of Object.entries(PLUGINS)) {
+      expect([rel, await host.readBytes(`${HOME}/${rel}`)]).toEqual([rel, bytes]);
+    }
+    // What the newer plugin added is set aside, not destroyed, and not left behind.
+    expect(
+      await host.lstat(`${HOME}/plugin-data/hermes-achievements/idle-tasks/daily.json`),
+    ).toBeNull();
+    expect(await host.readFile(copyOf(movedAside, "plugin-data/hermes-achievements/state.json"))).toBe(
+      '{"cursor":{"page":40}}',
+    );
+    expect(
+      await host.readFile(copyOf(movedAside, "plugin-data/hermes-achievements/idle-tasks/daily.json")),
+    ).toBe('{"paused":true}');
+  });
+
+  test("a new plugin's first JSON and SQLite state move aside together", async () => {
+    await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    seedAll(PLUGINS);
+    const { movedAside } = await restoreHermesHome(host, {
+      hermesHome: HOME,
+      toVersion: FROM,
+      leftVersion: TO,
+    });
+    for (const [rel, bytes] of Object.entries(PLUGINS)) {
+      expect(await host.lstat(`${HOME}/${rel}`)).toBeNull();
+      expect(await host.readBytes(copyOf(movedAside, rel))).toEqual(bytes);
+    }
+  });
+
+  test("Hermes' own copies of the state are not copied again, at the root or in a profile", async () => {
+    seedAll(SELF_COPIES);
+    const plain = Object.keys(KEPT).length;
+    const result = await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+
+    expect(copiedUnder(result.dir)).toEqual(Object.keys(KEPT).sort());
+    expect(result.files).toBe(plain);
+    const manifest = JSON.parse((await host.readFile(`${result.dir}/manifest.json`)) as string);
+    for (const rel of Object.keys(SELF_COPIES)) {
+      expect([rel, manifest.databases.includes(rel)]).toEqual([rel, false]);
+      expect([rel, manifest.roots.includes(rel)]).toEqual([rel, false]);
+    }
+    // Not even opened: a header read of every snapshot is a walk of the state twice over.
+    expect(host.rootFsCalls).not.toContain(
+      `readPrefix ${HOME}/state-snapshots/2026-09-01T06-00-00/state.db`,
+    );
+  });
+
+  test("a restore leaves Hermes' own backups and snapshots where the operator looks for them", async () => {
+    seedAll(SELF_COPIES);
+    await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    // The newer Hermes took its own pre-update snapshot before migrating.
+    put(host, "state-snapshots/2026-09-01T12-30-00/state.db", sqlite("pre-migration"));
+    put(host, "state.db", sqlite("schema 33"));
+    host.advance(3_600_000);
+
+    const { movedAside } = await restoreHermesHome(host, {
+      hermesHome: HOME,
+      toVersion: FROM,
+      leftVersion: TO,
+    });
+
+    for (const [rel, bytes] of Object.entries(SELF_COPIES)) {
+      expect([rel, await host.readBytes(`${HOME}/${rel}`)]).toEqual([rel, bytes]);
+      expect([rel, await host.lstat(copyOf(movedAside, rel))]).toEqual([rel, null]);
+    }
+    expect(await host.readBytes(`${HOME}/state-snapshots/2026-09-01T12-30-00/state.db`)).toEqual(
+      sqlite("pre-migration"),
+    );
+    expect(await host.readBytes(`${HOME}/state.db`)).toEqual(KEPT["state.db"] as Uint8Array);
+  });
+
+  test("a retired-WAL capture inside a covered tree travels with the state it describes", async () => {
+    const capture = "cron/executions.db.retired-wal-20260901-060000-4242";
+    const inside: Record<string, Uint8Array> = {
+      [`${capture}/manifest.json`]: text('{"version":1,"trigger":"wal-reset"}'),
+      [`${capture}/executions.db`]: sqlite("retired executions"),
+      [`${capture}/executions.db-wal`]: text("retired executions wal"),
+    };
+    seedAll({ ...SELF_COPIES, ...inside });
+    const result = await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    expect(copiedUnder(result.dir)).toEqual(Object.keys(KEPT).sort());
+
+    host.advance(3_600_000);
+    const { movedAside } = await restoreHermesHome(host, {
+      hermesHome: HOME,
+      toVersion: FROM,
+      leftVersion: TO,
+    });
+
+    // Inside `cron/`, which moves as a unit: the capture goes with the newer state.
+    for (const [rel, bytes] of Object.entries(inside)) {
+      expect([rel, await host.lstat(`${HOME}/${rel}`)]).toEqual([rel, null]);
+      expect([rel, await host.readBytes(copyOf(movedAside, rel))]).toEqual([rel, bytes]);
+    }
+    // Beside `state.db`, inside no covered tree: untouched where it was.
+    expect(await host.readBytes(`${HOME}/state.db.retired-wal-20260901-060000-4242/state.db`)).toEqual(
+      sqlite("retired image"),
+    );
+  });
+
+  test("the stores 1.0.6 adds are covered by their headers, the shared one at the root", async () => {
+    const stores: Record<string, Uint8Array> = {
+      // One file per installation, beside `profiles/`, holding the rooms every profile shares.
+      "shared-state.db": sqlite("hosted rooms"),
+      "shared-state.db-wal": text("hosted rooms wal"),
+      "shared-state.db-shm": text("hosted rooms shm"),
+      "profiles/alpha/response_store.db": sqlite("alpha responses"),
+    };
+    seedAll(stores);
+    const result = await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+
+    for (const [rel, bytes] of Object.entries(stores)) {
+      expect([rel, await host.readBytes(copyOf(result.dir, rel))]).toEqual([rel, bytes]);
+    }
+    const manifest = JSON.parse((await host.readFile(`${result.dir}/manifest.json`)) as string);
+    expect(manifest.databases).toEqual(
+      expect.arrayContaining(["shared-state.db", "profiles/alpha/response_store.db"]),
+    );
+    expect(manifest.roots).toEqual(
+      expect.arrayContaining(["shared-state.db", "shared-state.db-wal", "shared-state.db-shm"]),
+    );
+  });
+
+  test("a symlink in a covered tree is set aside with it, never followed, never restored", async () => {
+    put(host, "memories/PROJECT.md", text("the project"));
+    const backup = await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    expect(await host.lstat(copyOf(backup.dir, "memories/shadow"))).toBeNull();
+
+    // A link the newer Hermes (or the agent) left behind, pointing out of the home.
+    host.symlink(`${HOME}/memories/escape`, "/etc/shadow");
+    host.symlink(`${HOME}/skills/odd/escape`, "/etc/shadow");
+    host.advance(3_600_000);
+    const { movedAside } = await restoreHermesHome(host, {
+      hermesHome: HOME,
+      toVersion: FROM,
+      leftVersion: TO,
+    });
+
+    expect(await host.readFile("/etc/shadow")).toBe("root:FIXTURE");
+    expect(host.rootFsCalls).not.toContain(`copyFile ${HOME}/memories/escape`);
+    // Moved aside with `memories/`, and not put back: the restore writes files, never links.
+    expect(await host.lstat(`${HOME}/memories/escape`)).toBeNull();
+    expect(await host.lstat(copyOf(movedAside, "memories/escape"))).toMatchObject({ isSymlink: true });
+    expect(await host.readBytes(`${HOME}/memories/USER.md`)).toEqual(
+      KEPT["memories/USER.md"] as Uint8Array,
+    );
+    // Outside every covered tree, `skills/` keeps whatever it holds, link included.
+    expect(await host.lstat(`${HOME}/skills/odd/escape`)).toMatchObject({ isSymlink: true });
+    expect(await host.readFile(`${HOME}/skills/foo/SKILL.md`)).toBe("# foo");
+  });
+
+  test("a covered directory replaced by a symlink refuses the restore before anything moves", async () => {
+    await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    await host.remove(`${HOME}/profiles/beta`);
+    host.symlink(`${HOME}/profiles/beta`, "/etc");
+    host.advance(3_600_000);
+    const before = snapshot(host);
+
+    const error = await codeOf(
+      restoreHermesHome(host, { hermesHome: HOME, toVersion: FROM, leftVersion: TO }),
+    );
+    expect(error.code).toBe("HERMES_RESTORE_REFUSED");
+    expect(error.detail.reason).toBe("unsafe-path");
+    expect(error.detail.path).toBe(`${HOME}/profiles/beta`);
+    expect(snapshot(host)).toEqual(before);
+    expect(await host.readFile("/etc/shadow")).toBe("root:FIXTURE");
+    expect((await host.readdir(HERMES_BACKUP_ROOT)).filter((n) => n.startsWith("post-"))).toEqual([]);
+  });
+
+  test("a covered tree comes back with the modes and owners it had, whatever was done to it", async () => {
+    host.dirAttrs.set(`${HOME}/memories`, { mode: "0750", ownership: "hermes:hermes" });
+    await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    // The newer Hermes opened the tree up and took it over.
+    await host.chmod(`${HOME}/memories`, "0777");
+    await host.chown(`${HOME}/memories`, 0, 0);
+    host.files.set(`${HOME}/memories/USER.md`, {
+      content: "rewritten",
+      mode: "0666",
+      ownership: "root:root",
+    });
+    host.advance(3_600_000);
+
+    await restoreHermesHome(host, { hermesHome: HOME, toVersion: FROM, leftVersion: TO });
+
+    expect(await host.lstat(`${HOME}/memories`)).toMatchObject({ mode: "0750", uid: 1000, gid: 1000 });
+    expect(await host.lstat(`${HOME}/memories/USER.md`)).toMatchObject({
+      mode: "0600",
+      uid: 1000,
+      gid: 1000,
+    });
+    expect(await host.readBytes(`${HOME}/memories/USER.md`)).toEqual(
+      KEPT["memories/USER.md"] as Uint8Array,
+    );
+  });
+
+  test("a sealed backup still restores, and an older one restores after the newest was used", async () => {
+    const older = await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    await sealBackups(host);
+    host.advance(60_000);
+    put(host, "state.db", sqlite("later, still on the old version"));
+    const newest = await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    await sealBackups(host);
+    expect(newest.dir).not.toBe(older.dir);
+    put(host, "state.db", sqlite("schema 33"));
+    host.advance(3_600_000);
+
+    // The newest sealed copy first: a sealed backup is never reused, only restored.
+    const first = await restoreHermesHome(host, { hermesHome: HOME, toVersion: FROM, leftVersion: TO });
+    expect(first.backup).toBe(newest.dir);
+    expect(await host.readBytes(`${HOME}/state.db`)).toEqual(sqlite("later, still on the old version"));
+
+    // A second rollback falls to the older sealed copy rather than the one already put back.
+    host.advance(60_000);
+    const second = await restoreHermesHome(host, {
+      hermesHome: HOME,
+      toVersion: FROM,
+      leftVersion: TO,
+    });
+    expect(second.backup).toBe(older.dir);
+    expect(await host.readBytes(`${HOME}/state.db`)).toEqual(KEPT["state.db"] as Uint8Array);
+    // Both copies are still on disk, and both states are recoverable from the `post-` directories.
+    expect(await host.readBytes(`${newest.dir}/home/state.db`)).toEqual(
+      sqlite("later, still on the old version"),
+    );
+    expect(await host.readBytes(`${first.movedAside}/home/state.db`)).toEqual(sqlite("schema 33"));
+    expect(await host.readBytes(`${second.movedAside}/home/state.db`)).toEqual(
+      sqlite("later, still on the old version"),
+    );
+  });
+
+  test("a sealed copy taken by the older rules restores exactly what its manifest names", async () => {
+    // Taken on the box before Hermes' own snapshots were left out: the format
+    // has not moved, so the restore still puts back everything it listed.
+    const dir = `${HERMES_BACKUP_ROOT}/hermes-${FROM}-20260801T000000Z`;
+    const snap = "state-snapshots/2026-08-01T00-00-00/state.db";
+    const taken: Record<string, Uint8Array> = {
+      "state.db": sqlite("older state"),
+      [snap]: sqlite("older snapshot"),
+    };
+    for (const [rel, bytes] of Object.entries(taken)) host.seedBytes(copyOf(dir, rel), bytes, "0600");
+    const dirEntry = (path: string) => ({ path, mode: "0700", uid: 1000, gid: 1000 });
+    host.seed(
+      `${dir}/manifest.json`,
+      `${JSON.stringify({
+        format: 1,
+        from_version: FROM,
+        hermes_home: HOME,
+        created_at: "2026-08-01T00:00:00.000Z",
+        roots: [snap, "state.db"],
+        databases: [snap, "state.db"],
+        dirs: [dirEntry("state-snapshots"), dirEntry("state-snapshots/2026-08-01T00-00-00")],
+        files: Object.entries(taken).map(([path, bytes]) => ({
+          path,
+          size: bytes.byteLength,
+          sha256: sha(bytes),
+          mode: "0600",
+          uid: 1000,
+          gid: 1000,
+        })),
+      })}\n`,
+      "0600",
+    );
+    await sealBackups(host);
+    put(host, "state.db", sqlite("schema 33"));
+    put(host, snap, sqlite("a snapshot the newer Hermes took"));
+    put(host, "plugin-data/custom/state.json", text("existing plugin state"));
+    host.advance(3_600_000);
+
+    const result = await restoreHermesHome(host, {
+      hermesHome: HOME,
+      toVersion: FROM,
+      leftVersion: TO,
+    });
+
+    expect(result.backup).toBe(dir);
+    expect(await host.readFile(`${HOME}/plugin-data/custom/state.json`)).toBe("existing plugin state");
+    expect(await host.readBytes(`${HOME}/state.db`)).toEqual(sqlite("older state"));
+    expect(await host.readBytes(`${HOME}/${snap}`)).toEqual(sqlite("older snapshot"));
+    expect(await host.readBytes(copyOf(result.movedAside, snap))).toEqual(
+      sqlite("a snapshot the newer Hermes took"),
+    );
+  });
+
+  test("a named sealed backup is restored even when a newer one is there", async () => {
+    const older = await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    await sealBackups(host);
+    host.advance(60_000);
+    put(host, "state.db", sqlite("later, still on the old version"));
+    const newest = await backupHermesHome(host, { hermesHome: HOME, fromVersion: FROM });
+    put(host, "state.db", sqlite("schema 33"));
+    host.advance(3_600_000);
+
+    const result = await restoreHermesHome(host, {
+      hermesHome: HOME,
+      toVersion: FROM,
+      leftVersion: TO,
+      backup: older.dir,
+    });
+    expect(result.backup).toBe(older.dir);
+    expect(await host.readBytes(`${HOME}/state.db`)).toEqual(KEPT["state.db"] as Uint8Array);
+    expect(await host.readBytes(`${newest.dir}/home/state.db`)).toEqual(
+      sqlite("later, still on the old version"),
+    );
   });
 });
 

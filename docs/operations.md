@@ -176,22 +176,124 @@ hermetic upgrade --hermes <ver> [<name>|--all] [--now]
 **Knowing when to bump Hermes.** hermetic never bumps Hermes for you — the pin is per agent, and which agent goes first is your call. What it does do is tell you there is something to decide: `hermetic foundation status` prints a `hermes` line, and the app's Settings → Foundation card shows the same thing with a badge, comparing the tag this build pins (`hermes_ref`, e.g. `v2026.9.24`) against the tag on upstream's latest GitHub release. The check is advisory and best effort — unauthenticated (GitHub allows 60 requests an hour per IP), five-second ceiling, cached for six hours, and nothing polls it on a timer. When it cannot answer it says "could not check" and why; it never reports "up to date" for a check that did not happen, and it never blocks or fails the command it rides on. Acting on it is one agent at a time:
 
 ```
-hermetic foundation status                      # ... hermes  pinned 0.21.1 (v2026.9.14) · latest 2026.9.18 · update available
-# then, in this repo: set BUILD_VERSIONS.hermes (the semver upstream's pyproject reports)
-# and BUILD_VERSIONS.hermes_ref (the tag — v2026.9.4 in this example output; the ref
-# this build actually pins is v2026.9.24) together, and rebuild.
+hermetic foundation status                      # compare this build's pin with the latest upstream release
+# Install a build supporting the target release before moving any agent.
 hermetic artifacts push                         # mirrors the new ref into the fleet bucket (and, if hermeticd itself changed, rolls that out)
 hermetic upgrade atlas --hermes <new semver> --now   # one agent first, reinstalled in place
 # or pin it and let the next rebuild install it:
 hermetic upgrade atlas --hermes <new semver>
-hermetic agent recreate atlas --yes
+hermetic plan recreate atlas
+hermetic apply
 ```
 
-The two-step is not ceremony, and `--now` does not shorten it: an agent row has no ref of its own, every render pins this build's `BUILD_VERSIONS.hermes_ref`, so an in-place upgrade — like a recreate from this checkout — can only reach the ref this build pins. Upstream tagged releases by date until v0.21.5 (`v2026.9.24`) and by SemVer (`vX.Y.Z`) from v0.21.6, so for 0.22 and later the tag and the version move together, but the ref the box checks out still lives in `BUILD_VERSIONS.hermes_ref` and no flag moves it, while `--hermes` pins what `hermes --version` must then report. Bumping only the flag gives you a box that checks out the old ref and fails its own version assertion, which is the apply refusing to ship a version nobody asked for.
+The build sets the default for new agents. Each existing row carries its own
+version, which determines the checkout for both an in-place upgrade and a
+recreate. Hermes 0.21.5 maps to `v2026.9.24`; from 0.21.6 the tag is
+`v<version>`. A different release from the build's default must already be
+mirrored or be successfully mirrored before its pin is written.
 
 A bump also has to reach the fleet bucket, because a box does not clone github.com when the manifest offers it something better. `hermetic artifacts push` — and `init`, and `upgrade --hermes` — builds `hermes/<ref>.bundle` from a shallow fetch of that one tag, staged under `$HERMETIC_HOME/mirror/` and deleted once the bundle is uploaded, uploads it, and records its digest and size in the fleet manifest's `hermes` block (§3.6). Only tags are mirrored: a `hermes_ref` naming a branch is skipped with a warning rather than pinned to a moving target. The step fails soft — a laptop that cannot reach GitHub reports a `mirror_warning` on `artifacts push` and leaves the manifest's `hermes` block as it was, and any box whose ref has no bundle falls back to the direct clone it always used. The fleet must be on **foundation v7** for boxes to read the bundle at all (the agent role's `hermes/*` S3 grant): run `hermetic foundation update` on a fleet created before it, or every agent quietly takes the fallback path.
 
+### Upgrading a fleet to Hermes 1.0.6
+
+This upgrades the **agent on each box**. Publishing the new Hermetic build does not
+move a running agent's Hermes pin. A fleet may keep 0.23.1 and 0.21.5 agents
+alongside 1.0.6 while you work through it.
+
+1. Update the CLI, desktop and phone clients first. Older clients that look for a
+   token in HTML cannot sign in to a 1.0.6 agent. Use a personal Tailscale login
+   allowed to reach the box on 443. Keep the previous Hermes bundle available.
+2. Run `hermetic artifacts push` from the published build. It mirrors
+   `hermes/v1.0.6.bundle` and publishes the daemon with `hermes-private-launch`.
+   Let running agents pick it up. If daemon auto-update is off, update the daemon
+   first. A missing capability is a reason to check the release and the box's
+   reported daemon version, not to force the swap.
+3. Choose an idle canary per memory provider. Check space on `/` for the build
+   and saved install, and `/data` for the verified backup. Snapshot the data
+   volume before production upgrades. Record a known conversation, fact, file,
+   scheduled job and any enabled custom integrations, including named profiles.
+4. Run `hermetic upgrade --hermes 1.0.6 <name> --now`. Without `--now` this only
+   pins the row. Avoid `--force`: it skips the idle wait. The box prefetches,
+   stops the old units, backs up the home and installs the new checkout. Before
+   releasing the hold it checks plugin compatibility. Before sealing the copy
+   it checks gateway stability, `/api/health` and the full ticket exchange through nginx.
+5. Read `hermetic agent history <name>` and `hermetic agent ps`. Open the
+   dashboard from its root URL, reconnect Hermes Desktop with fresh
+   `hermetic agent desktop <name>` output, and resume an old chat on both
+   desktop and phone. Check a new turn, file request, board, routine, room,
+   push notification and browser. Test recall of the old fact and a new write
+   in a fresh session. Check `hermetic logs <name> --file errors` for fallback
+   to built-in memory. Repeat per configured profile before widening rollout.
+6. A failed in-place install, plugin check or runtime gate normally restores
+   the old install and state (`HERMES_UPGRADE_ROLLED_BACK`). Check history for
+   the cause and restored version. For a later rollback run
+   `hermetic upgrade --hermes 0.23.1 <name> --now`, substituting the version
+   actually left. **This restores the pre-upgrade home.** Later changes are
+   moved aside in `/data/hermetic-backups/post-*`, not merged. The original
+   verified copy is required even for a downgrade within 1.x. Service databases
+   outside the home stay live; use the volume snapshot for a full point-in-time
+   recovery. If first-start checks fail on a new or recreated agent, fix the
+   reported problem and retry the same pin. There is no prior install to
+   restart. To change versions, pin without `--now` and use
+   `hermetic plan recreate <name>` followed by `hermetic apply`.
+   Keep backups and old bundles through the rollback window.
+
+**Memory and plugins.** The daemon serves both versions. Leave catalog auto-updates
+and lazy installs off. Keep the managed plugin, SDK and service versions together:
+
+| Integration | What stays in place | Canary check |
+| --- | --- | --- |
+| Built-in and Holographic 0.26.5 | Memories, `memory_store.db` and mirrored writes; no graph backfill | List a saved fact, then add and recall one |
+| OpenViking 2.1.2 | Python client, native `viking_*` tools and 0.5.0 server; no Node/MCP conversion | Recall and capture through the existing endpoint |
+| Honcho 1.2.0 | SDK 2.2.0, local server, linked `honcho.json`, workspace and peer IDs | Reopen a chat and check the same peer and workspace |
+| Hindsight 1.0.1 | 0.10.3 client and server, local external mode and bank | Retain and recall in the same bank |
+| Prism | Embedded `prme` plugin and local service, not the catalog's unrelated `prism` | Search existing memory, then verify extraction |
+| `hermetic-files` | Daemon-bundled tools and output hooks | Request and share a file, then check the outbox |
+
+**Check the result, not just the tool receipt.** With OpenViking, ask Hermes to
+remember an exact preference, then ask for it in a new conversation. The built-in
+`memory` tool saves it and the plugin mirrors the change. `viking_remember` submits
+a conversation for extraction; OpenViking may merge or skip it. With Hindsight,
+`hindsight_recall` now includes saved facts even before they become summaries.
+If you maintain your own Hindsight `config.json`, set `"recall_types":
+["observation", "world", "experience"]` there to get the same behavior.
+
+On Bedrock, test the default bot **and** a named bot, then mention the named bot
+in a room. Each bot selects the instance role explicitly. No AWS keys are needed.
+Hermes services and their child processes use the managed AWS configuration
+instead of `~/.aws/config` and `~/.aws/credentials`. Check any tools that rely
+on custom local profiles. For a running agent on 0.21.5 or later, publish the
+artifacts and use `hermetic plan rollout --agent <name>` followed by
+`hermetic apply` to pick up these settings without changing the Hermes pin.
+
+The provider check loads the plugin as `hermes` in the default home. It does not
+exercise a remote service or clone plugins into named bots. Preserve custom
+plugin sources, dependency pins and data outside the home separately. A managed
+`plugins.enabled` list replaces the user's list. Review integrations moved out
+of core before upgrading: Feishu/Lark, DingTalk, WeCom, Weixin, QQ Bot, Google
+models, Google Meet, Teams meeting pipeline, ByteRover and RetainDB. Hermetic
+does not provision these catalog replacements. If a profile depends on one,
+keep that agent on its old pin until the integration is migrated or retired.
+The pre-start check uses upstream's detection rules and reports a blocking
+integration instead of allowing an unattended download.
+
+**Other changes since 0.23.1.** Generic webhook senders must supply
+`X-Webhook-Signature-V2` and `X-Webhook-Timestamp`; the old body-only signature
+returns 401 even on loopback. GitHub and Linear signatures still work.
+Review custom plugins using `SessionDB`/`hermes_state` against
+the new persistence API. Use the live slash catalog (`/reload mcp`, `/reload skills`,
+`/verbose`, `/resume`, `/loop`). Review costs: prompt cache TTL defaults to `auto`
+and child iterations are uncapped unless `delegation.max_iterations` is set. Unattended turns have
+stricter publishing rules. Desktop-created scheduled jobs may deliver to Inbox;
+check explicit delivery targets. Hermetic still uses its pinned Chrome and
+the supported `dashboard.sessions: legacy` path for existing chat controls.
+See the [Olympus upgrade notes](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.0)
+and [1.0.6 release](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.6).
+
 ### Upgrading a fleet from Hermes 0.21.5 to 0.23.1
+
+The following is the earlier 0.x runbook and its measured canary timings.
+For 1.0.6 use the steps above; the 0.x patch downgrade exception does not apply.
 
 Do this one box at a time, on a build that pins `hermes: "0.23.1"` and `hermes_ref: "v0.23.1"` (`packages/core/src/build-versions.ts`).
 

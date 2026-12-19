@@ -85,6 +85,7 @@ import {
 } from "./hermes-upgrade.ts";
 import { ensureNode, ensureWebUi } from "./node-web.ts";
 import { ensureMemoryDeps } from "./memory.ts";
+import { checkHermesPlugins } from "./hermes-plugins.ts";
 import {
   assertMemoryPin,
   awaitMemoryServer,
@@ -493,6 +494,7 @@ async function applyOnce(
   const materialiseSecretsEnv = async (): Promise<string[]> => {
     const synced = await syncSecrets({
       host,
+      manifest,
       ...(manifest.secrets_mode === "bitwarden" && opts.bwsToken
         ? { bitwarden: { token: opts.bwsToken, project: opts.bwsProject ?? manifest.name } }
         : {}),
@@ -759,6 +761,11 @@ async function applyOnce(
   if (!dry) await writeApplyPending(host, toRestart, manifest.config_hash);
   // A Hermes swap's hold (`hermes-upgrade.ts`) ends here, where Hermes is started.
   step.unstarted = !dry && (await host.lstat(HERMES_HOLD_PATH)) !== null;
+  // Only a new install or a held version change needs migration. Do not
+  // strand an unrelated config or secret rotation on a plugin diagnostic.
+  if (step.unstarted && !opts.rollingBack) {
+    await checkHermesPlugins(host, manifest);
+  }
   if (!dry) await releaseHold(host);
   let memoryServerRestarted = false;
   for (const unit of toRestart) {

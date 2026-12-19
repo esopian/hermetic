@@ -50,7 +50,7 @@ test("#work draws the matrix: atlas's cards, and ember's off row with its fix", 
   expect(atlas.querySelector('[data-task-id="t_ab33c901"]')).not.toBeNull();
   const ember = row("ember");
   expect(ember.querySelector(".wk-off")).not.toBeNull();
-  expect(within(ember).getByText("hermes plugins enable kanban").tagName).toBe("CODE");
+  expect(within(ember).getByText("hermes config get plugins.disabled").tagName).toBe("CODE");
   expect(within(ember).queryByRole("button", { name: /enable/i })).toBeNull();
 });
 

@@ -21,6 +21,7 @@ import {
   isProviderKeySlot,
 } from "../schema/index.ts";
 import type { RenderInput } from "./render.ts";
+import { BEDROCK_CONFIG, HERMES_DASHBOARD_TOKEN, HERMES_PRIVATE_LAUNCH } from "../shared/hermes.ts";
 import { memoryHermesLines } from "./render-memory.ts";
 
 /**
@@ -30,6 +31,13 @@ import { memoryHermesLines } from "./render-memory.ts";
  */
 function atLeast022(input: RenderInput): boolean {
   return compareVersions(input.hermes_version, "0.22.0") >= 0;
+}
+
+/** The multiplexing Bedrock adapter needs an explicit identity for every bot. */
+export function needsBedrockProfile(input: RenderInput): boolean {
+  return (
+    PROVIDERS[input.provider].auth === "role" && compareVersions(input.hermes_version, "0.21.5") >= 0
+  );
 }
 
 function unit(
@@ -191,6 +199,13 @@ function hermesRuntimeLines(input: RenderInput): HermesRuntime {
      * "healthy box, refuses the first message" failure the provider mapping
      * above exists to prevent, one layer down.
      */
+    if (needsBedrockProfile(input)) {
+      service.push(
+        "Environment=AWS_CONFIG_FILE=" + BEDROCK_CONFIG,
+        // A same-named entry in ~/.aws/credentials must not shadow the role.
+        "Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null",
+      );
+    }
     service.push(
       "Environment=AWS_REGION=" + input.region,
       "Environment=AWS_DEFAULT_REGION=" + input.region,
@@ -278,6 +293,16 @@ export function hermesUnit(input: RenderInput): string {
   // default (`$HOME/.hermes`): a unit inherits no login shell, so `HOME` alone
   // would not get Hermes there.
   body.push("Environment=HERMES_HOME=" + HERMES_HOME);
+  if (compareVersions(input.hermes_version, HERMES_PRIVATE_LAUNCH) >= 0) {
+    // The secrets oneshot owns /run/hermetic (root, 0711). Rotate on every
+    // start; the service and its children inherit a path, never the value.
+    const path = HERMES_DASHBOARD_TOKEN;
+    body.push(
+      `ExecStartPre=+/bin/sh -ec 'umask 077; /usr/bin/openssl rand -hex 32 > ${path}.new; chown root:hermes ${path}.new; chmod 0640 ${path}.new; mv -f ${path}.new ${path}'`,
+      `Environment=HERMES_DASHBOARD_SESSION_TOKEN=file:${path}`,
+      `ExecStopPost=+/bin/rm -f ${path} ${path}.new`,
+    );
+  }
   /**
    * Where the built SPA is, and where the prebuilt TUI is — told to the process
    * rather than left for it to infer.

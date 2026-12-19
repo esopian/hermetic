@@ -20,6 +20,11 @@ Every operation carries its instance and profile. A rejected scoped request must
 
 The gateway uses authenticated JSON-RPC over `/api/ws` for session, profile and hosted-room operations. Some complete dashboard workflows also require authenticated REST. Hermetic keeps those wire details in private adapters rather than exposing an arbitrary gateway proxy to the page.
 
+Hermes 1.0.6 uses `dashboard.sessions: legacy` to preserve this protocol,
+including seeded branches and session replay. The clients exchange a one-use
+window ticket for the dashboard token on 1.0.1 and later. Older boxes still
+supply the token in the dashboard HTML (design §7.4).
+
 The pinned source provides these additional REST contracts:
 
 | Operation | Dashboard contract |
@@ -75,7 +80,7 @@ The board is the box's dashboard plugin over HTTP, not gateway RPC. Upstream reg
 
 Only the box's current (default) board is used; there is no board switcher. The board slug and the profiles are cached for five minutes per instance.
 
-**The capability probe is the board read itself.** A 200 from `GET /board` is `on`. A 404, 403 or 409 is the plugin's answer that it is off or that this Hermes predates the board API, and it is `off`, with the fix `hermes plugins enable kanban` run on the box; hermetic offers no enable action. A reply that is not JSON, or has no columns, is a protocol failure (`CHAT_PROTOCOL`) and is `unknown`, not `off`. A box that cannot be reached, or does not answer within 8 s, is `unreachable`; its last good tasks are returned with `stale_since`. As with `bots.capabilities`, a refusal is never retried on another route.
+**The capability probe is the board read itself.** A 200 from `GET /board` is `on`. A 404 indicates the plugin is off or this Hermes predates the board API; check `hermes config get plugins.disabled` on the box. A 403, a 409 or a reply that is not JSON or has no columns is `unknown`, not `off`. A box that cannot be reached, or does not answer within 8 s, is `unreachable`; its last good tasks are returned with `stale_since`. As with `bots.capabilities`, a refusal is never retried on another route.
 
 **Unblock is a comment and a status patch.** Upstream turns `PATCH {status: ready}` into its own unblock for a `blocked` or `scheduled` card, so `kanban.unblock` posts the answer as a comment by `hermetic`, then sends the patch. `running` cannot be set by a patch; upstream refuses it. A delete is a direct `DELETE` behind a `confirm: true` literal in the request; Archive is the reversible alternative.
 

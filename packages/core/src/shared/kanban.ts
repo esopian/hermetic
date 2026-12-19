@@ -8,6 +8,9 @@
  * Hermes v0.21.5) so a board task can be passed straight in.
  */
 
+/** Check the off switch; the managed enable list is not writable on the box. */
+export const KANBAN_DISABLED_HINT = "hermes config get plugins.disabled";
+
 export const KANBAN_LANES = [
   {
     id: "triage",
