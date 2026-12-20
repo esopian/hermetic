@@ -337,9 +337,13 @@ describe("a steer on screen", () => {
     await waitFor(() => expect(h.current.sending).toBe(true));
     await h.speak("working on it");
     h.sayNow("use the other branch");
-    await waitFor(() => expect(h.steered).toHaveLength(1));
-    const prompt = h.current.messages.find((m) => m.role === "user" && m.id.startsWith("local:steer:"));
-    expect(prompt?.steered).toBe(true);
+    await waitFor(() => {
+      const prompt = h.current.messages.find(
+        (m) => m.role === "user" && m.id.startsWith("local:steer:"),
+      );
+      expect(prompt?.steered).toBe(true);
+    });
+    expect(h.steered).toHaveLength(1);
   });
 
   test("a steer the box queued as its own prompt is not marked as one", async () => {
